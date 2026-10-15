@@ -1,6 +1,6 @@
 /* tree.js — 侧栏文档树: 展开/折叠记忆, 当前下划线, hover Actions, 最近+收藏 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, copyText } from './ui.js?v=26';
+import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, copyText } from './ui.js?v=28';
 
 const LS_EXPANDED = 'chishiki:expanded';
 const LS_RECENT = 'chishiki:recent';
@@ -166,22 +166,16 @@ function buildFile(n) {
   row.className = 'row';
   row.innerHTML = `
     <span class="caret-sp" style="width:20px;flex:none"></span>
-    <button type="button" class="open-doc" style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;text-align:left">
+    <a class="open-doc" href="#/doc/${encodeURIComponent(n.path)}">
       <span class="ic">${icon('file', 15)}</span>
       <span class="label">${esc(n.name)}</span>
-    </button>
+    </a>
     <span class="acts">
+      <button type="button" class="a-newtab" aria-label="Open in new tab" title="Open in new tab">${icon('link', 13)}</button>
       <button type="button" class="a-star ${starred ? 'star-on' : ''}" aria-label="Favorites" title="Favorites">${icon('star', 13)}</button>
       <button type="button" class="a-more" aria-label="Actions" title="Actions">${icon('dots', 13)}</button>
     </span>`;
-  row.querySelector('.open-doc').addEventListener('click', () => {
-    const target = '#/doc/' + encodeURIComponent(n.path);
-    if (location.hash === target) {
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-    } else {
-      location.hash = target;
-    }
-  });
+  row.querySelector('.a-newtab').addEventListener('click', () => window.open('#/doc/' + encodeURIComponent(n.path), '_blank', 'noopener'));
   row.querySelector('.a-star').addEventListener('click', () => toggleStar(n.path));
   row.querySelector('.a-more').addEventListener('click', e => {
     fileMenu(e.currentTarget, n);

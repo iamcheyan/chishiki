@@ -1,13 +1,13 @@
 /* app.js — 引导 + hash 路由 + 主题 + 快捷键 + 抽屉/大纲/返回顶部 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, menu } from './ui.js?v=26';
-import * as tree from './tree.js?v=26';
-import * as viewer from './viewer.js?v=26';
-import * as editor from './editor.js?v=26';
-import * as search from './search.js?v=26';
-import * as gallery from './gallery.js?v=26';
-import * as health from './health.js?v=26';
-import * as gitpanel from './git.js?v=26';
+import { $, $$, menu } from './ui.js?v=28';
+import * as tree from './tree.js?v=28';
+import * as viewer from './viewer.js?v=28';
+import * as editor from './editor.js?v=28';
+import * as search from './search.js?v=28';
+import * as gallery from './gallery.js?v=28';
+import * as health from './health.js?v=28';
+import * as gitpanel from './git.js?v=28';
 
 /* ---------- 主题 ---------- */
 function applyTheme(t) {
@@ -50,6 +50,24 @@ function initTheme() {
 
 /* ---------- 视图切换 ---------- */
 const VIEWS = ['view-home', 'view-doc', 'view-editor', 'view-gallery', 'view-health', 'view-git'];
+const LAYOUT_PREFS = 'chishiki:layout';
+function readLayoutPrefs() {
+  try { return JSON.parse(localStorage.getItem(LAYOUT_PREFS)) || {}; } catch (e) { return {}; }
+}
+function applyLayoutPrefs() {
+  const p = readLayoutPrefs();
+  const layout = $('#layout');
+  layout.classList.toggle('sidebar-hidden', !!p.sidebarHidden);
+  layout.classList.toggle('outline-hidden', !!p.outlineHidden);
+  $('#btn-sidebar-toggle').setAttribute('aria-pressed', String(!!p.sidebarHidden));
+  $('#btn-outline-toggle').setAttribute('aria-pressed', String(!!p.outlineHidden));
+  $('#outline').classList.toggle('user-hidden', !!p.outlineHidden);
+}
+function toggleLayoutPref(key) {
+  const p = readLayoutPrefs(); p[key] = !p[key];
+  try { localStorage.setItem(LAYOUT_PREFS, JSON.stringify(p)); } catch (e) { /* noop */ }
+  applyLayoutPrefs();
+}
 function showView(name) {
   for (const id of VIEWS) $('#' + id).hidden = id !== name;
   if (name !== 'view-doc') viewer.hideOutline(), hideMobileOutline();
@@ -190,6 +208,9 @@ function initFontToggle() {
   });
 }
 if (localStorage.getItem('chishiki-font') === 'sans') document.documentElement.setAttribute('data-font', 'sans');
+$('#btn-sidebar-toggle').addEventListener('click', () => toggleLayoutPref('sidebarHidden'));
+$('#btn-outline-toggle').addEventListener('click', () => toggleLayoutPref('outlineHidden'));
+applyLayoutPrefs();
 $('#btn-outline').addEventListener('click', () => {
   mobileOutlineOpen = !mobileOutlineOpen;
   if (mobileOutlineOpen) {

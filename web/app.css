@@ -220,11 +220,20 @@ kbd{
   flex:1; min-height:0;
   display:grid;
   grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto;
+  transition:grid-template-columns .16s ease;
 }
+#layout.sidebar-hidden{ grid-template-columns:0 minmax(0,1fr) auto; }
+#layout.outline-hidden{ grid-template-columns:var(--sidebar-w) minmax(0,1fr) 0; }
+#layout.sidebar-hidden.outline-hidden{ grid-template-columns:0 minmax(0,1fr) 0; }
+#layout.editor-split{ grid-template-columns:0 minmax(0,1fr) 0 !important; }
+#layout.sidebar-hidden #sidebar,#layout.outline-hidden #outline,#layout.editor-split #sidebar,#layout.editor-split #outline{ visibility:hidden; overflow:hidden; border:0; padding-left:0; padding-right:0; }
+.desktop-only{ display:inline-flex; }
+@media (max-width:1023px){ .desktop-only{ display:none !important; } }
 /* 大纲栏: 有文档目录才出现; hidden 时 grid 列自动塌缩(auto), 阅读列占满 */
 #outline{
   grid-column:3; width:210px; min-width:0;
 }
+#outline.user-hidden{ display:none !important; }
 #main{
   min-width:0; min-height:0; overflow-y:auto; overflow-x:clip;
   position:relative; scroll-behavior:auto;
@@ -358,8 +367,14 @@ kbd{
   visibility:hidden;          /* 常驻占位: hover 不改变行宽, 消除抖动 */
   pointer-events:none;        /* 占位区自身不吞点击(否则label右端点击无效) */
 }
-.tree .acts button{ pointer-events:auto; }
+.tree .open-doc{
+  display:flex; align-items:center; gap:6px; flex:1; min-width:0;
+  text-align:left; color:inherit; text-decoration:none;
+}
+.tree .acts button,.tree .acts a{ pointer-events:auto; }
 .tree .row:hover .acts,.tree .row:focus-within .acts{ visibility:visible; }
+.tree .a-newtab{ display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; color:var(--muted); border-radius:3px; }
+.tree .a-newtab:hover{ color:var(--accent); background:var(--sel); }
 .tree .acts button{
   width:22px; height:22px; border-radius:3px; color:var(--muted);
   display:inline-flex; align-items:center; justify-content:center;
@@ -734,6 +749,9 @@ kbd{
 
 @media (min-width:1024px){
   #layout{ grid-template-columns:var(--sidebar-w) minmax(0,1fr) var(--outline-w); }
+  #layout.sidebar-hidden{ grid-template-columns:0 minmax(0,1fr) var(--outline-w); }
+  #layout.outline-hidden{ grid-template-columns:var(--sidebar-w) minmax(0,1fr) 0; }
+  #layout.sidebar-hidden.outline-hidden{ grid-template-columns:0 minmax(0,1fr) 0; }
 }
 @media (max-width:1023px){
   #outline{ display:none; }

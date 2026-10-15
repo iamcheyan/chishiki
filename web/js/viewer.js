@@ -1,5 +1,5 @@
 /* viewer.js — 阅读渲染(图片重写/表格包裹) + 大纲滚动spy + Lightbox */
-import { $, $$, esc, api, fileUrl, icon, fmtTime } from './ui.js?v=26';
+import { $, $$, esc, api, fileUrl, icon, fmtTime } from './ui.js?v=28';
 
 export const state = { currentPath: null, pendingAnchor: null };
 
@@ -245,6 +245,7 @@ export function buildOutline(body) {
     nav.appendChild(a);
     spyLinks.push(a);
   });
+  $('#outline').classList.toggle('user-hidden', (() => { try { return !!JSON.parse(localStorage.getItem('chishiki:layout') || '{}').outlineHidden; } catch (e) { return false; } })());
   $('#outline').hidden = false;
 }
 

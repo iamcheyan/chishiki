@@ -1,7 +1,7 @@
 /* editor.js — 编辑器: textarea+分屏预览 / 工具栏 / 贴图上传 / 草稿 / Save / 冲突检测 / 文档Actions */
-import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, fileUrl } from './ui.js?v=26';
-import * as tree from './tree.js?v=26';
-import * as search from './search.js?v=26';
+import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, fileUrl } from './ui.js?v=28';
+import * as tree from './tree.js?v=28';
+import * as search from './search.js?v=28';
 
 const DRAFT_PREFIX = 'chishiki:draft:';
 
@@ -154,6 +154,8 @@ export function renderPreview(md, docPath) {
 export async function openEditor(path) {
   const data = await api('/api/doc', { query: { path } });
   const view = $('#view-editor');
+  const layout = $('#layout');
+  layout.classList.add('editor-split');
   view.innerHTML = `
     <div class="ed-banner" id="ed-banner" hidden></div>
     <div class="ed-head">
@@ -396,6 +398,7 @@ function bindEvents() {
     $$('.seg button', ed.els.view).forEach(x => x.classList.toggle('on', x === b));
     const mode = b.dataset.mode;
     ed.els.split.className = 'ed-split' + (mode === 'edit' ? ' single-edit' : mode === 'prev' ? ' single-prev' : '');
+    document.getElementById('layout').classList.toggle('editor-split', mode === 'split');
     if (mode === 'prev') renderPrev();
   }));
 }
@@ -491,6 +494,7 @@ export async function backToRead() {
 }
 /* 路由离开编辑器: 脏内容同步落草稿, 停定时器 (DOM 留给下次 openEditor 重建) */
 export function leaveEditor() {
+  $('#layout').classList.remove('editor-split');
   if (ed.els && ed.dirty && ed.path) {
     try { localStorage.setItem(DRAFT_PREFIX + ed.path, JSON.stringify({ content: ed.els.ta.value, ts: Date.now() / 1000 })); } catch (e) { /* 满 */ }
   }
