@@ -1,6 +1,6 @@
 /* tree.js — 侧栏文档树: 展开/折叠记忆, 当前下划线, hover Actions, 最近+收藏 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, copyText } from './ui.js?v=28';
+import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, copyText } from './ui.js?v=29';
 
 const LS_EXPANDED = 'chishiki:expanded';
 const LS_RECENT = 'chishiki:recent';
@@ -53,13 +53,13 @@ export function setCurrent(path) {
 function scrollToCurrent(path) {
   requestAnimationFrame(() => {
     const li = document.querySelector(`.tree .file[data-path="${CSS.escape(path)}"]`);
-    const sb = document.getElementById('sidebar');
-    if (!li || !sb) return;
-    const r = li.getBoundingClientRect(), sbR = sb.getBoundingClientRect();
+    const scroller = document.getElementById('side-content');
+    if (!li || !scroller) return;
+    const r = li.getBoundingClientRect(), sbR = scroller.getBoundingClientRect();
     if (r.top < sbR.top + 8) {
-      sb.scrollTop += r.top - sbR.top - 8;              // 在可视区上方 → 向上滚
+      scroller.scrollTop += r.top - sbR.top - 8;
     } else if (r.bottom > sbR.bottom - 8) {
-      sb.scrollTop += r.bottom - sbR.bottom + 8;        // 在可视区下方 → 向下滚
+      scroller.scrollTop += r.bottom - sbR.bottom + 8;
     }
   });
 }
@@ -232,18 +232,15 @@ function renderFavList() {
   for (const p of paths) {
     const node = treeState.byPath.get(p);
     const li = document.createElement('li');
+    li.className = p === treeState.current ? 'cur' : '';
     li.innerHTML = `
-      <button type="button" class="${p === treeState.current ? 'cur' : ''}">
+      <a class="open-doc" href="#/doc/${encodeURIComponent(p)}">
         <span class="t">${esc(node ? node.name : p.split('/').pop().replace(/\.md$/, ''))}</span>
-        <span class="x" role="button" aria-label="Remove from favorites">${icon('close', 11)}</span>
-      </button>`;
-    li.querySelector('.x').addEventListener('click', () => { toggleStar(p); });
-    li.querySelector('button:not(.x), button > .t').addEventListener('click', () => {
-      location.hash = '#/doc/' + encodeURIComponent(p);
-    });
-    li.querySelector('button').addEventListener('click', e => {
-      if (!e.target.closest('.x')) location.hash = '#/doc/' + encodeURIComponent(p);
-    });
+      </a>
+      <button type="button" class="a-newtab" aria-label="Open in new tab" title="Open in new tab">${icon('link', 13)}</button>
+      <button type="button" class="fav-remove" aria-label="Remove from favorites" title="Remove from favorites">${icon('close', 11)}</button>`;
+    li.querySelector('.a-newtab').addEventListener('click', () => window.open('#/doc/' + encodeURIComponent(p), '_blank', 'noopener'));
+    li.querySelector('.fav-remove').addEventListener('click', () => toggleStar(p));
     ul.appendChild(li);
   }
 }

@@ -10,7 +10,6 @@ import json
 import mimetypes
 import os
 import re
-import subprocess
 import shutil
 import sys
 import time
@@ -330,32 +329,6 @@ class Handler(SimpleHTTPRequestHandler):
         if p.path == "/api/health":
             return self._json(200, {"ok": True, **_health_report(self.docs_dir)})
 
-        if p.path == "/api/git/status":
-            out, rc = _git_rc(self.docs_dir, "status", "--porcelain")
-            if rc:
-                return self._json(500, {"ok": False, "error": "git failed", "detail": out.strip()[:200]})
-            files = [l[3:] for l in out.splitlines() if l.strip()]
-            return self._json(200, {"ok": True, "dirty": len(files), "files": files[:100]})
-
-        if p.path == "/api/git/log":
-            q = parse_qs(p.query)
-            path = (q.get("path") or [""])[0]
-            args = ["log", "--pretty=format:%h|%ad|%s", "--date=format:%Y-%m-%d %H:%M", "-n", "10"]
-            if path:
-                md = _safe_md_path(self.docs_dir, path)
-                if md is None:
-                    return self._json(404, {"ok": False, "error": "not found"})
-                args += ["--", md.relative_to(self.docs_dir).as_posix()]
-            out, rc = _git_rc(self.docs_dir, *args)
-            if rc:
-                return self._json(500, {"ok": False, "error": "git failed", "detail": out.strip()[:200]})
-            entries = []
-            for l in out.splitlines():
-                parts = l.split("|", 2)
-                if len(parts) == 3:
-                    entries.append({"hash": parts[0], "date": parts[1], "subject": parts[2]})
-            return self._json(200, {"ok": True, "log": entries})
-
         if p.path == "/api/meta":
             n = len([m for m in self.docs_dir.rglob("*.md") if not m.name.startswith("_")])
             return self._json(200, {"ok": True, "docs": n,
@@ -534,32 +507,6 @@ class Handler(SimpleHTTPRequestHandler):
                                     "candidates": len(report["orphan_images"]),
                                     "deleted": deleted})
 
-        if p.path == "/api/git/commit":
-            payload = self._body_json() or {}
-            msg = str(payload.get("message") or "").strip() or f"chishiki: update {time.strftime('%Y-%m-%d %H:%M')}"
-            if len(msg) > 200:
-                return self._json(400, {"ok": False, "error": "message too long"})
-            _, rc = _git_rc(self.docs_dir, "add", "-A")
-            if rc:
-                return self._json(500, {"ok": False, "error": "add failed", "detail": ""})
-            out, rc = _git_rc(self.docs_dir, "commit", "-m", msg)
-            if rc:
-                return self._json(500, {"ok": False, "error": "commit failed", "detail": out.strip()[:200]})
-            return self._json(200, {"ok": True, "result": out.strip()[:500]})
-
-        if p.path == "/api/git/restore":
-            payload = self._body_json()
-            if payload is None:
-                return self._json(400, {"ok": False, "error": "bad json"})
-            md = _safe_md_path(self.docs_dir, str(payload.get("path", "")), must_exist=False)
-            h = str(payload.get("hash", "")).strip()
-            if md is None or not re.fullmatch(r"[0-9a-f]{6,40}", h):
-                return self._json(400, {"ok": False, "error": "invalid"})
-            out, rc = _git_rc(self.docs_dir, "checkout", h, "--", md.relative_to(self.docs_dir).as_posix())
-            if rc:
-                return self._json(500, {"ok": False, "error": "restore failed", "detail": out.strip()[:200]})
-            return self._json(200, {"ok": True, "result": out.strip()[:300]})
-
         return self._json(404, {"ok": False, "error": "not found"})
 
     def _upload_image(self):
@@ -720,21 +667,6 @@ def _health_report(d: Path) -> dict:
     }
 
 
-def _git_rc(docs_dir: Path, *args: str) -> tuple[str, int]:
-    """执行 git 命令, 返回 (输出, returncode); 异常按 128 处理"""
-    try:
-        r = subprocess.run(["git", *args], cwd=str(docs_dir), capture_output=True,
-                           text=True, timeout=10)
-        return (r.stdout or "") + (("\n[stderr] " + r.stderr) if r.returncode else ""), r.returncode
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return f"[error] {e}", 128
-
-
-def _git(docs_dir: Path, *args: str) -> str:
-    """安全执行 git 只读命令(不判 rc, 兼容旧调用)"""
-    return _git_rc(docs_dir, *args)[0]
-
-
 def run_server(docs_dir: Path, host: str, port: int) -> None:
     Handler.docs_dir = docs_dir
     handler = Handler
@@ -759,7 +691,6 @@ def main():
     ap.add_argument("--normalize-assets", action="store_true", default=True)
     ap.add_argument("--no-normalize", dest="normalize_assets", action="store_false")
     ap.add_argument("--clean-assets", action="store_true")
-    ap.add_argument("--commit", action="store_true")
     ap.add_argument("--no-serve", action="store_true")
     args = ap.parse_args()
 
@@ -772,11 +703,6 @@ def main():
             print(f"assets normalized: {n} refs")
     if args.clean_assets:
         print(f"unused assets removed: {clean_unused_assets(docs_dir)}")
-
-    if args.commit:
-        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        subprocess.run(["git", "add", "-A"], cwd=str(ROOT), check=False)
-        subprocess.run(["git", "commit", "--allow-empty", "-m", ts], cwd=str(ROOT), check=False)
 
     if args.no_serve:
         print("done (--no-serve)")

@@ -1,55 +1,19 @@
-/* app.js — 引导 + hash 路由 + 主题 + 快捷键 + 抽屉/大纲/返回顶部 */
+/* app.js — 引导 + hash 路由 + 快捷键 + 抽屉/大纲/返回顶部 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, menu } from './ui.js?v=28';
-import * as tree from './tree.js?v=28';
-import * as viewer from './viewer.js?v=28';
-import * as editor from './editor.js?v=28';
-import * as search from './search.js?v=28';
-import * as gallery from './gallery.js?v=28';
-import * as health from './health.js?v=28';
-import * as gitpanel from './git.js?v=28';
+import { $, $$ } from './ui.js?v=29';
+import * as tree from './tree.js?v=29';
+import * as viewer from './viewer.js?v=29';
+import * as editor from './editor.js?v=29';
+import * as search from './search.js?v=29';
+import * as gallery from './gallery.js?v=29';
+import * as health from './health.js?v=29';
 
-/* ---------- 主题 ---------- */
-function applyTheme(t) {
-  document.documentElement.dataset.theme = t;
-  try { localStorage.setItem('chishiki:theme', t); } catch (e) { /* noop */ }
-  const dark = ['dark', 'github-dark', 'nord', 'solarized-dark', 'gruvbox-dark'].includes(t);
-  document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-  const mc = $('meta[name="theme-color"]');
-  const colors = {
-    'light': '#F7F3EA', 'dark': '#141414',
-    'github-light': '#ffffff', 'github-dark': '#0d1117',
-    'nord': '#2E3440', 'solarized-light': '#FDF6E3',
-    'solarized-dark': '#002B36', 'gruvbox-dark': '#282828'
-  };
-  if (mc) mc.content = colors[t] || '#F7F3EA';
-}
-function currentTheme() {
-  const t = document.documentElement.dataset.theme;
-  if (t === 'dark' || t === 'github-dark') return 'dark';
-  return 'light';
-}
-function initTheme() {
-  const saved = localStorage.getItem('chishiki:theme');
-  const themes = ['light', 'dark', 'github-light', 'github-dark', 'nord', 'solarized-light', 'solarized-dark', 'gruvbox-dark'];
-  applyTheme(themes.includes(saved) ? saved : currentTheme());
-  $('#btn-theme').addEventListener('click', e => {
-    const cur = document.documentElement.dataset.theme || 'light';
-    menu(e.currentTarget, [
-      { label: 'Light (paper and ink)', value: 'light', checked: cur === 'light' },
-      { label: 'Dark', value: 'dark', checked: cur === 'dark' },
-      { label: 'GitHub Light', value: 'github-light', checked: cur === 'github-light' },
-      { label: 'GitHub Dark', value: 'github-dark', checked: cur === 'github-dark' },
-      { label: 'Nord', value: 'nord', checked: cur === 'nord' },
-      { label: 'Solarized Light', value: 'solarized-light', checked: cur === 'solarized-light' },
-      { label: 'Solarized Dark', value: 'solarized-dark', checked: cur === 'solarized-dark' },
-      { label: 'Gruvbox Dark', value: 'gruvbox-dark', checked: cur === 'gruvbox-dark' },
-    ]).then(v => { if (v) applyTheme(v); });
-  });
-}
+/* 固定 GitHub Light，不再读取旧主题偏好。 */
+document.documentElement.dataset.theme = 'github-light';
+document.documentElement.style.colorScheme = 'light';
 
 /* ---------- 视图切换 ---------- */
-const VIEWS = ['view-home', 'view-doc', 'view-editor', 'view-gallery', 'view-health', 'view-git'];
+const VIEWS = ['view-home', 'view-doc', 'view-editor', 'view-gallery', 'view-health'];
 const LAYOUT_PREFS = 'chishiki:layout';
 function readLayoutPrefs() {
   try { return JSON.parse(localStorage.getItem(LAYOUT_PREFS)) || {}; } catch (e) { return {}; }
@@ -113,11 +77,6 @@ async function route() {
     } catch (e) {
       location.hash = '#/doc/' + encodeURIComponent(path);
     }
-  } else if (kind === 'git') {
-    showView('view-git');
-    setCrumb('Version');
-    tree.setCurrent(null);
-    await gitpanel.showGit();
   } else if (kind === 'health') {
     showView('view-health');
     setCrumb('Health check');
@@ -244,7 +203,6 @@ document.addEventListener('chishiki:anchor', e => {
 /* ---------- 搜索入口 ---------- */
 $('#btn-search-top').addEventListener('click', () => search.open());
 $('#btn-newdoc-top').addEventListener('click', () => editor.newDocFlow(undefined));
-gitpanel.initGit();
 $('#btn-health').addEventListener('click', () => { location.hash = '#/health'; });
 
 /* ---------- 快捷键 ---------- */
@@ -293,7 +251,6 @@ addEventListener('resize', syncResponsive);
 /* ---------- boot ---------- */
 async function boot() {
   tree.setupTabs();
-  initTheme();
   initFontToggle();
   search.init();
   editor.initFileInput();

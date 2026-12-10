@@ -1,7 +1,7 @@
 # Docsify ドキュメントサイト - デプロイと使用方法
 
 このリポジトリは、`docs` ディレクトリ配下の Markdown ファイルを Docsify で表示するためのドキュメントサイトです。  
-`bin/app.py` スクリプトにより、サイドバーの自動生成・画像整理・Git コミットまで一括で行えます。
+`bin/app.py` スクリプトにより、サイドバーの自動生成・画像整理・検索インデックス生成を行えます。
 
 ![](assets/2025-11-28-10-22-57.png)
 
@@ -24,7 +24,6 @@
 
 - **Python 3.x**（必須）
 - **Node.js / npm**（推奨：Docsify CLI を使用する場合）
-- **Git**（`--commit` オプションを使用する場合のみ）
 
 > **注意**: Node.js がなくても、Python の簡易 HTTP サーバで起動できます。
 
@@ -158,27 +157,6 @@ python bin/app.py --clean-assets --no-serve
 
 ---
 
-#### 3. `--commit` / `--submit`: Git コミット
-
-処理完了後、カレントリポジトリ全体を Git にコミットします。
-
-```bash
-# サイドバー更新＋コミット（サーバは起動しない）
-python bin/app.py --no-serve --commit
-
-# 画像整理＋サイドバー更新＋コミット
-python bin/app.py --clean-assets --no-serve --commit
-```
-
-**コミット内容**:
-- `git add -A`
-- `git commit --allow-empty -m "<timestamp>"`  
-  （`<timestamp>` は `YYYYMMDD-HHMMSS` 形式）
-
-**前提条件**: このディレクトリが Git 管理下であること
-
----
-
 ## よく使うコマンド例
 
 | 用途 | コマンド |
@@ -187,10 +165,7 @@ python bin/app.py --clean-assets --no-serve --commit
 | **サイドバー更新のみ** | `python bin/app.py --no-serve` |
 | **未使用画像削除＋起動** | `python bin/app.py --clean-assets` |
 | **未使用画像削除のみ** | `python bin/app.py --clean-assets --no-serve` |
-| **更新＋コミット** | `python bin/app.py --no-serve --commit` |
-| **画像整理＋更新＋コミット** | `python bin/app.py --clean-assets --no-serve --commit` |
-
-> **注意**: オプションは順不同で指定できます（例：`python bin/app.py --commit --clean-assets --no-serve`）
+> **注意**: オプションは順不同で指定できます。
 
 ---
 
@@ -211,23 +186,6 @@ npm install -g docsify-cli
 ```
 
 > **注意**: Node.js がなくても、Python の簡易 HTTP サーバで起動できるため、このエラーは無視しても問題ありません。
-
----
-
-### Git コミットでエラーが出る
-
-**原因**: 
-- このディレクトリが Git 管理下にない
-- `git` コマンドが PATH にない
-
-**解決方法**:
-```bash
-# Git リポジトリとして初期化（初回のみ）
-git init
-
-# Git がインストールされているか確認
-which git
-```
 
 ---
 
@@ -280,4 +238,4 @@ which git
 
 ---
 
-この `README.md` と `bin/app.py` により、ドキュメントの編集から整理、コミットまでをワンコマンドで実行できます。
+この `README.md` と `bin/app.py` により、ドキュメントの編集、整理、検索インデックス生成を実行できます。

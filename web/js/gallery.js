@@ -1,6 +1,6 @@
 /* gallery.js — 目录图库: 瀑布网格 / 复制 md Quote / Lightbox(含删除) */
-import { $, $$, esc, api, icon, showdialog, toast, copyText, fmtSize } from './ui.js?v=28';
-import { lightboxOpen } from './viewer.js?v=28';
+import { $, $$, esc, api, icon, showdialog, toast, copyText, fmtSize } from './ui.js?v=29';
+import { lightboxOpen } from './viewer.js?v=29';
 
 
 export async function showGallery(dir) {
