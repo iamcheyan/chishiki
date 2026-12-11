@@ -1,12 +1,12 @@
 /* app.js — 引导 + hash 路由 + 快捷键 + 抽屉/大纲/返回顶部 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$ } from './ui.js?v=29';
-import * as tree from './tree.js?v=29';
-import * as viewer from './viewer.js?v=29';
-import * as editor from './editor.js?v=29';
-import * as search from './search.js?v=29';
-import * as gallery from './gallery.js?v=29';
-import * as health from './health.js?v=29';
+import { $, $$, showdialog } from './ui.js?v=30';
+import * as tree from './tree.js?v=30';
+import * as viewer from './viewer.js?v=30';
+import * as editor from './editor.js?v=30';
+import * as search from './search.js?v=30';
+import * as gallery from './gallery.js?v=30';
+import * as health from './health.js?v=30';
 
 /* 固定 GitHub Light，不再读取旧主题偏好。 */
 document.documentElement.dataset.theme = 'github-light';
@@ -153,20 +153,35 @@ function hideMobileOutline() {
   $('#outline').removeAttribute('mobile-panel');
   $('#btn-outline').setAttribute('aria-expanded', 'false');
 }
-/* 字体档位切换: serif(默认明朝体)/sans(黑体) — 初始化只做一次 */
-function initFontToggle() {
-  const btn = $('#btn-font');
-  if (!btn || btn._fontBound) return;
-  btn._fontBound = true;
-  btn.textContent = 'A';
-  btn.addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-font') || 'serif';
-    const next = cur === 'serif' ? 'sans' : 'serif';
-    document.documentElement.setAttribute('data-font', next);
-    localStorage.setItem('chishiki-font', next);
+$('#btn-update').addEventListener('click', async e => {
+  const button = e.currentTarget;
+  button.disabled = true;
+  const confirmed = await showdialog({
+    title: 'Online update',
+    message: 'Save any open drafts before continuing. Application files with local changes are not overwritten. If an update is installed, restart the Python service before using the app again.',
+    okText: 'Update', cancelText: 'Cancel',
   });
-}
-if (localStorage.getItem('chishiki-font') === 'sans') document.documentElement.setAttribute('data-font', 'sans');
+  if (!confirmed) { button.disabled = false; return; }
+  try {
+    const tokenResponse = await fetch('/api/update-token', { cache: 'no-store' });
+    const tokenResult = await tokenResponse.json();
+    if (!tokenResponse.ok || tokenResult.ok !== true || typeof tokenResult.token !== 'string') {
+      throw new Error(tokenResult.error || 'Unable to authorize update.');
+    }
+    const response = await fetch('/api/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Update-Token': tokenResult.token }, body: '{}',
+    });
+    const result = await response.json();
+    if (!response.ok || result.ok !== true) throw new Error(result.error || result.message || `HTTP ${response.status}`);
+    const message = (result.message || 'Update completed.') +
+      (result.restart_required ? '\nPlease restart the Python service to apply the update.' : '');
+    await showdialog({ title: 'Online update', message, okText: 'OK' });
+  } catch (error) {
+    await showdialog({ title: 'Update failed', message: error.message || 'Network error', okText: 'OK' });
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#btn-sidebar-toggle').addEventListener('click', () => toggleLayoutPref('sidebarHidden'));
 $('#btn-outline-toggle').addEventListener('click', () => toggleLayoutPref('outlineHidden'));
 applyLayoutPrefs();
@@ -251,7 +266,6 @@ addEventListener('resize', syncResponsive);
 /* ---------- boot ---------- */
 async function boot() {
   tree.setupTabs();
-  initFontToggle();
   search.init();
   editor.initFileInput();
   syncResponsive();

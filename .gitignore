@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+.chishiki-update.lock
+.chishiki-update-transaction/
 
 # 文档内容不入库 — 每个人放自己的文档树
 docs/*

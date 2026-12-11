@@ -1,0 +1,271 @@
+import hashlib
+import http.client
+import json
+import shutil
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import template_update as updater
+import template_update_bootstrap as bootstrap
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.docs = self.root / 'docs'
+        self.docs.mkdir()
+        (self.docs / 'README.md').write_text('private')
+        (self.docs / '.git').mkdir()
+        (self.docs / '.git' / 'config').write_text('private docs repo')
+        (self.root / '.git').mkdir()
+        (self.root / '.git' / 'config').write_text('private repo')
+        self.original = {'bin/chishiki_app.py': b'import template_update\n# /api/update\n# old', 'web/index.html': b'old page', 'web/js/test.js': b'old script'}
+        for name, data in self.original.items():
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+        self.baseline = {k: hashlib.sha256(v).hexdigest() for k, v in self.original.items()}
+        self.patch = patch.object(updater, 'BASELINE', self.baseline)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        bootstrap_patch = patch.object(bootstrap, 'BASELINE', self.baseline)
+        bootstrap_patch.start()
+        self.addCleanup(bootstrap_patch.stop)
+        (self.root / 'bin/.template-manifest.json').write_text(json.dumps({'hashes': self.baseline}))
+
+    def download(self, url):
+        if url == updater.UPSTREAM:
+            return json.dumps({'sha': 'a' * 40}).encode()
+        if url.endswith('bin/.template-manifest.json'):
+            files = {'bin/chishiki_app.py': b'import template_update\n# /api/update', 'web/index.html': b'new page', 'web/js/test.js': b'new script'}
+            return json.dumps({'hashes': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}).encode()
+        if url.endswith('bin/chishiki_app.py'):
+            return b'import template_update\n# /api/update'
+        return b'new script' if url.endswith('web/js/test.js') else b'new page'
+
+    def test_upstream_manifest_rejects_changed_file_list(self):
+        hashes = dict(self.baseline)
+        hashes['bin/new_module.py'] = 'a' * 64
+        with self.assertRaisesRegex(updater.UpdateError, 'manual upgrade required'):
+            updater.validate_upstream_manifest(json.dumps({'hashes': hashes}).encode())
+        self.assertEqual(updater.validate_upstream_manifest(
+            json.dumps({'hashes': self.baseline}).encode()), self.baseline)
+
+    def test_interrupted_update_recovers_on_next_call(self):
+        replace = updater.os.replace
+        def crash(src, dst):
+            if Path(dst) == self.root / 'web/js/test.js':
+                raise KeyboardInterrupt()
+            return replace(src, dst)
+        with patch.object(updater.os, 'replace', side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download)
+        self.assertEqual(bootstrap.recover(self.root), 'rolled_back')
+        for name, data in self.original.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertTrue(updater.update(self.root, self.docs, self.download)['restart_required'])
+
+    def test_committed_transaction_cleanup_after_crash(self):
+        with patch.object(updater, '_cleanup', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download)
+        self.assertEqual(updater.recover(self.root), 'committed')
+        self.assertEqual((self.root / 'web/index.html').read_bytes(), b'new page')
+        self.assertFalse(updater.update(self.root, self.docs, self.download)['restart_required'])
+
+    def test_launcher_recovers_committed_update_before_running_new_app(self):
+        source = Path(__file__).parent
+        shutil.copy(source / 'app.py', self.root / 'bin/app.py')
+        bootstrap_source = (source / 'template_update_bootstrap.py').read_text()
+        start = bootstrap_source.index('BASELINE = frozenset(')
+        end = bootstrap_source.index('\n', start)
+        (self.root / 'bin/template_update_bootstrap.py').write_text(
+            bootstrap_source[:start] + 'BASELINE = frozenset(' + repr(tuple(self.baseline)) + ')' + bootstrap_source[end:])
+        new_app = b'import template_update\n# /api/update\nfrom pathlib import Path\nassert not (Path(__file__).resolve().parent.parent / ".chishiki-update-transaction").exists()\nprint("new app started")\n'
+        def download(url):
+            if url == updater.UPSTREAM:
+                return json.dumps({'sha': 'a' * 40}).encode()
+            files = {'bin/chishiki_app.py': new_app, 'web/index.html': b'new page', 'web/js/test.js': b'new script'}
+            if url.endswith('bin/.template-manifest.json'):
+                return json.dumps({'hashes': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}).encode()
+            return next(data for name, data in files.items() if url.endswith(name))
+        shutil.copy(source / 'template_update.py', self.root / 'bin/template_update.py')
+        with patch.object(updater, '_cleanup', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, download)
+        result = subprocess.run([sys.executable, str(self.root / 'bin/app.py')], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('new app started', result.stdout)
+        self.assertFalse((self.root / updater.TXN).exists())
+
+    def test_committed_damage_keeps_recovery_material(self):
+        with patch.object(updater, '_cleanup', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download)
+        (self.root / 'web/index.html').write_text('external change')
+        with self.assertRaisesRegex(updater.UpdateError, 'backups retained'):
+            bootstrap.recover(self.root)
+        self.assertEqual((self.root / 'web/index.html').read_text(), 'external change')
+        self.assertTrue((self.root / updater.TXN / 'journal.json').exists())
+
+    def test_recovery_preserves_post_crash_conflict(self):
+        replace = updater.os.replace
+        def crash(src, dst):
+            if Path(dst) == self.root / 'web/js/test.js':
+                raise KeyboardInterrupt()
+            return replace(src, dst)
+        with patch.object(updater.os, 'replace', side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download)
+        (self.root / 'web/index.html').write_text('local edit')
+        with self.assertRaisesRegex(updater.UpdateError, 'recovery conflict'):
+            updater.update(self.root, self.docs, self.download)
+        self.assertEqual((self.root / 'web/index.html').read_text(), 'local edit')
+        self.assertTrue((self.root / updater.TXN).exists())
+
+    def test_update_preserves_docs_and_repo(self):
+        result = updater.update(self.root, self.docs, self.download)
+        self.assertTrue(result['restart_required'])
+        self.assertEqual((self.docs / 'README.md').read_text(), 'private')
+        self.assertEqual((self.docs / '.git/config').read_text(), 'private docs repo')
+        self.assertEqual((self.root / '.git/config').read_text(), 'private repo')
+        self.assertEqual((self.root / 'web/index.html').read_bytes(), b'new page')
+        updater.update(self.root, self.docs, self.download)
+        (self.root / 'web/index.html').write_text('custom after update')
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, self.download)
+
+    def test_repeated_update_is_noop_and_keeps_user_data(self):
+        updater.update(self.root, self.docs, self.download)
+        result = updater.update(self.root, self.docs, self.download)
+        self.assertFalse(result['restart_required'])
+        self.assertEqual(result['updated'], [])
+        self.assertEqual((self.docs / 'README.md').read_text(), 'private')
+        self.assertEqual((self.root / '.git/config').read_text(), 'private repo')
+
+    def test_local_change_and_symlink_rejected(self):
+        page = self.root / 'web/index.html'
+        page.write_text('custom')
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, self.download)
+        page.unlink()
+        page.symlink_to(self.docs / 'README.md')
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, self.download)
+        self.assertEqual((self.docs / 'README.md').read_text(), 'private')
+
+    def test_second_replace_failure_rolls_back(self):
+        replace = updater.os.replace
+        calls = 0
+        def fail_once(src, dst):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError('injected failure')
+            return replace(src, dst)
+        with patch.object(updater.os, 'replace', side_effect=fail_once):
+            with self.assertRaises(updater.UpdateError):
+                updater.update(self.root, self.docs, self.download)
+        for name, data in self.original.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+        self.assertEqual((self.docs / 'README.md').read_text(), 'private')
+
+    def test_download_failure_changes_nothing(self):
+        def fail(url):
+            raise OSError('offline')
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, fail)
+        for name, data in self.original.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+
+class EndpointTests(unittest.TestCase):
+    def test_restart_barrier_and_status(self):
+        import chishiki_app as app
+        server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port)
+        self.addCleanup(conn.close)
+        allowed = {('http', '127.0.0.1', server.server_port)}
+        with patch.object(app.Handler, 'allowed_origins', allowed), \
+             patch.object(app.template_update, 'restart_required', return_value=True):
+            for method, path in [('GET', '/'), ('GET', '/app.css'), ('GET', '/api/tree'), ('HEAD', '/app.css')]:
+                conn.request(method, path)
+                response = conn.getresponse()
+                response.read()
+                self.assertEqual(response.status, 503, (method, path))
+            conn.request('GET', '/api/update/status')
+            response = conn.getresponse()
+            self.assertTrue(json.loads(response.read())['restart_required'])
+            conn.request('GET', '/api/update-token')
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertTrue(json.loads(response.read())['token'])
+        with patch.object(app.template_update, 'restart_required', return_value=False):
+            conn.request('GET', '/api/update/status')
+            response = conn.getresponse()
+            self.assertFalse(json.loads(response.read())['restart_required'])
+            conn.request('GET', '/')
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 200)
+
+    def test_update_authorization(self):
+        import chishiki_app as app
+        server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host = '127.0.0.1:' + str(server.server_port)
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port)
+        self.addCleanup(conn.close)
+        def request(method, path, headers, body=None):
+            conn.request(method, path, body, headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
+        with patch.object(app.Handler, 'allowed_origins', {('https', 'kb.example', 443), ('http', '127.0.0.1', server.server_port)}), \
+             patch.object(app.template_update, 'restart_required', return_value=False), \
+             patch.object(app.template_update, 'update') as update:
+            update.return_value = {'revision': 'a' * 40, 'updated': [], 'restart_required': True}
+            for headers in ({'Host': 'evil.example'},
+                            {'Host': host, 'Origin': 'http://evil.example'},
+                            {'Host': host, 'Sec-Fetch-Site': 'cross-site'},
+                            {'Host': 'kb.example', 'Origin': 'http://kb.example'}):
+                self.assertEqual(request('GET', '/api/update-token', headers)[0], 403)
+            status, payload = request('GET', '/api/update-token', {'Host': host})
+            self.assertEqual(status, 200)
+            token = payload['token']
+            base = {'Host': host, 'Origin': 'http://' + host, 'Content-Type': 'application/json', 'X-Update-Token': token}
+            for changes in ({'Host': 'evil.example', 'Origin': 'http://evil.example'},
+                            {'Origin': 'https://evil.example'}, {'Origin': 'http://' + host + '/path'},
+                            {'X-Update-Token': 'wrong'}, {'X-Update-Token': ''},
+                            {'Sec-Fetch-Site': 'cross-site'}, {'Content-Type': 'text/plain'}):
+                self.assertEqual(request('POST', '/api/update', {**base, **changes}, '{}')[0], 403)
+            missing = dict(base)
+            del missing['Origin']
+            self.assertEqual(request('POST', '/api/update', missing, '{}')[0], 403)
+            update.assert_not_called()
+            self.assertEqual(request('POST', '/api/update', base, '{}')[0], 200)
+            proxy = {'Host': 'kb.example', 'Origin': 'https://kb.example'}
+            status, payload = request('GET', '/api/update-token', proxy)
+            self.assertEqual(status, 200)
+            self.assertEqual(request('POST', '/api/update', {**proxy, 'Content-Type': 'application/json', 'X-Update-Token': payload['token']}, '{}')[0], 200)
+            self.assertEqual(update.call_count, 2)
+
+if __name__ == '__main__':
+    unittest.main()

@@ -61,6 +61,16 @@ DOC/
 python bin/app.py
 ```
 
+オンライン更新は既定で `localhost` と `127.0.0.1` から許可されます。
+リバースプロキシ経由で使用する場合は、ブラウザに表示される正確なオリジンを指定し、
+プロキシから元の `Host` ヘッダーを転送してください（複数指定可）。
+
+```bash
+python3 bin/app.py --allowed-origin https://kb.example.com
+```
+
+この設定は更新 API の信頼先を指定するもので、サイトへのアクセス認証ではありません。
+
 初回実行時、`bin/app.py` は以下を自動実行します：
 
 - `docs` 配下の Markdown ファイルを走査

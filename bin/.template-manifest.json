@@ -1,0 +1,20 @@
+{
+  "hashes": {
+    "bin/build_search_index.py": "fde91c7b90c2f4774921038ac39260fc2ad6f60600019c562af516dd9e233a83",
+    "bin/chishiki_app.py": "36e47d639942e4a3e1356670702a2a115a22db24496806b0e5825cea46782acb",
+    "bin/mdrender.py": "2ea71dab8b726c6e43cb612448b4388afdc0fb3832bd574cd53357cbc16f5580",
+    "bin/template_update.py": "e1bfb79c1beaf5a0cefb44452c158dffa7e5b6312e7b1886800dc5cbd8441adb",
+    "web/app.css": "d49580a210d2a703b41f915d9dd37ab7ca8e760c0d7a1a1c90424bcf66d8f44a",
+    "web/index.html": "568285db54bb09cef95901a019a8214b58e0341ba4585d28ccf5c89567fce916",
+    "web/js/app.js": "35e928f8f897110373805fbe150231d131c330855b2b41a89f39d543d7310370",
+    "web/js/editor.js": "fd25db2cb700745e4be46219580db7d6e136cb7e399a97f1cebd630723e28586",
+    "web/js/gallery.js": "3be6c4cbcbbfbea9598f13c2ef0a4eefd130ad846417cc53651b2bde147e996a",
+    "web/js/git.js": "9400a5c01c7ae30b64de434eac74511e36d782bde38e993d9b7d09cff135cc22",
+    "web/js/health.js": "7b649b2d3bb5edea9316e471207a6c0c43bbcb483ae6f869a649c88bc9fcd327",
+    "web/js/search.js": "91d232c6a51c82d33cf15d9cb5b2a7ddfeb82206418025b71222d3bde92e2c39",
+    "web/js/tree.js": "a845cfc01b5bd46934558bab6b06a6b96f4c57172aa3c985ed93b30ed360394c",
+    "web/js/ui.js": "a9333e650b4a49ac90c941300376a4738d0c1bfe0c4963ca1f4ccb6d99e09256",
+    "web/js/viewer.js": "b070bb7abb73cf4560e599aad43f9b1718eab7736c605c36d5da8a3ee73d19d4"
+  },
+  "revision": "initial-release"
+}
