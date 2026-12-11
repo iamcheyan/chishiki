@@ -366,6 +366,25 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), data)
 
 class EndpointTests(unittest.TestCase):
+    def test_javascript_module_mime_ignores_system_registry(self):
+        import chishiki_app as app
+        server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+        self.addCleanup(conn.close)
+        with patch.object(app.template_update, 'restart_required', return_value=False), \
+             patch('mimetypes.guess_type', return_value=('text/plain', None)), \
+             patch('mimetypes.guess_file_type', return_value=('text/plain', None), create=True):
+            conn.request('GET', '/js/app.js?v=31')
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader('Content-Type'), 'text/javascript')
+
     def test_check_start_progress_and_failure(self):
         import chishiki_app as app
         server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)

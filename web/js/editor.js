@@ -1,7 +1,7 @@
 /* editor.js — 编辑器: textarea+分屏预览 / 工具栏 / 贴图上传 / 草稿 / Save / 冲突检测 / 文档Actions */
-import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, fileUrl } from './ui.js?v=31';
-import * as tree from './tree.js?v=31';
-import * as search from './search.js?v=31';
+import { $, $$, esc, api, icon, showdialog, menu, toast, fmtTime, fileUrl } from './ui.js?v=32';
+import * as tree from './tree.js?v=32';
+import * as search from './search.js?v=32';
 
 const DRAFT_PREFIX = 'chishiki:draft:';
 

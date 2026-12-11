@@ -290,6 +290,10 @@ def _trusted_update_request(headers, allowed_origins, require_origin=False):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    # Windows registry MIME associations can otherwise prevent ES modules and
+    # stylesheets from loading in browsers.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
+                      '.js': 'text/javascript', '.css': 'text/css'}
     docs_dir: Path = None
     allowed_origins = set()
     index_cache = {"ts": 0.0, "data": None}

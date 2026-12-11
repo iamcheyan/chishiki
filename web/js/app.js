@@ -1,12 +1,12 @@
 /* app.js — 引导 + hash 路由 + 快捷键 + 抽屉/大纲/返回顶部 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, showdialog } from './ui.js?v=31';
-import * as tree from './tree.js?v=31';
-import * as viewer from './viewer.js?v=31';
-import * as editor from './editor.js?v=31';
-import * as search from './search.js?v=31';
-import * as gallery from './gallery.js?v=31';
-import * as health from './health.js?v=31';
+import { $, $$, showdialog } from './ui.js?v=32';
+import * as tree from './tree.js?v=32';
+import * as viewer from './viewer.js?v=32';
+import * as editor from './editor.js?v=32';
+import * as search from './search.js?v=32';
+import * as gallery from './gallery.js?v=32';
+import * as health from './health.js?v=32';
 
 /* 固定 GitHub Light，不再读取旧主题偏好。 */
 document.documentElement.dataset.theme = 'github-light';
@@ -153,12 +153,24 @@ function hideMobileOutline() {
   $('#outline').removeAttribute('mobile-panel');
   $('#btn-outline').setAttribute('aria-expanded', 'false');
 }
-async function updateRequest(url, options = {}) {
-  const response = await fetch(url, { cache: 'no-store', ...options });
-  let data;
-  try { data = await response.json(); } catch { throw new Error(`Invalid response from ${url} (HTTP ${response.status}).`); }
-  if (!response.ok || data?.ok !== true) throw new Error(data?.error || data?.message || `HTTP ${response.status}`);
-  return data;
+async function updateRequest(url, options = {}, timeoutMs = 0) {
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller && setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { cache: 'no-store', ...options, ...(controller ? { signal: controller.signal } : {}) });
+    let data;
+    try { data = await response.json(); } catch (error) {
+      if (controller?.signal.aborted) throw error;
+      throw new Error(`Invalid response from ${url} (HTTP ${response.status}).`);
+    }
+    if (!response.ok || data?.ok !== true) throw new Error(data?.error || data?.message || `HTTP ${response.status}`);
+    return data;
+  } catch (error) {
+    if (controller?.signal.aborted) throw new Error('Update check timed out. Check your network connection and try again.');
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 $('#btn-update').addEventListener('click', async e => {
@@ -168,7 +180,14 @@ $('#btn-update').addEventListener('click', async e => {
   let polling = false;
   let pollPromise;
   try {
-    const check = await updateRequest('/api/update/check');
+    panel = document.createElement('div');
+    panel.className = 'dlg-scrim';
+    panel.innerHTML = `<div class="dlg update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-check-title">
+      <h3 id="update-check-title">Checking for updates</h3><p role="status">Checking for updates…</p>
+      <progress aria-label="Checking for updates"></progress></div>`;
+    $('#dialog-root').appendChild(panel);
+    const check = await updateRequest('/api/update/check', {}, 40000);
+    panel.remove(); panel = null;
     if (typeof check.available !== 'boolean') throw new Error('Update check response is missing available.');
     if (!check.available) {
       await showdialog({ title: 'Online update', message: check.message || 'Already up to date.', okText: 'OK' });
