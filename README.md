@@ -37,12 +37,10 @@ python3 scripts/generate_template_manifest.py --check
 
 ## 前提環境
 
-以下の環境が必要です：
+- **Python 3.10 以上**（`fcntl` を使用するため Linux / macOS などの Unix 系環境）
+- 仮想環境を使う場合は Python の `venv` と `pip`。Debian では必要に応じて `sudo apt install python3 python3-venv` を実行してください。
 
-- **Python 3.x**（必須）
-- **Node.js / npm**（推奨：Docsify CLI を使用する場合）
-
-> **注意**: Node.js がなくても、Python の簡易 HTTP サーバで起動できます。
+現在の Chishiki は Python 標準ライブラリのみを使用するため、[requirements.txt](requirements.txt) にインストール対象の外部パッケージはありません。Node.js / npm も通常の起動には不要です。オンライン更新には GitHub への HTTPS 接続が必要です。
 
 ---
 
@@ -55,28 +53,25 @@ python3 scripts/generate_template_manifest.py --check
 cd chishiki
 ```
 
-### 2. ディレクトリ構造の確認
+### 2. Python の依存関係を準備
 
-以下の構造になっていることを確認してください：
+リポジトリのルートで次を実行します。仮想環境は任意ですが、他の Python プロジェクトとの分離に便利です。
 
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
-DOC/
-├── tools/              # プログラム
-│   └── app.py          # メインスクリプト
-├── docs/               # Docsify サイトのルート
-│   ├── index.html      # Docsify 設定ファイル
-│   ├── README.md       # ホームページ
-│   ├── _sidebar.md     # サイドバー（自動生成）
-│   ├── assets/         # 画像ファイル
-│   └── ...             # その他の Markdown ファイル
-└── README.md           # このファイル
-```
+
+現在の `requirements.txt` は外部パッケージなしのため、最後のコマンドは何もインストールしません。仮想環境を使わない場合、Python 3.10 以上だけで起動できます。
 
 ### 3. 初回起動
 
 ```bash
-python bin/app.py
+python3 bin/app.py --host 127.0.0.1 --port 8850
 ```
+
+ブラウザで `http://127.0.0.1:8850/` を開きます。`--docs-dir /path/to/docs` を指定すると別のドキュメントディレクトリを使用できます。停止するには `Ctrl+C` を押します。仮想環境を終了するときは `deactivate` を実行してください。
 
 オンライン更新は既定で `localhost` と `127.0.0.1` から許可されます。
 リバースプロキシ経由で使用する場合は、ブラウザに表示される正確なオリジンを指定し、
@@ -104,7 +99,7 @@ python3 bin/app.py --allowed-origin https://kb.example.com
 
 起動後、以下の URL でアクセスできます：
 
-- **http://localhost:3000/**
+- **http://127.0.0.1:8850/**（既定値。`--host` と `--port` で変更可能）
 
 ---
 

@@ -1,0 +1,2 @@
+# Chishiki currently uses only the Python standard library.
+# Add third-party runtime dependencies here if they become necessary.

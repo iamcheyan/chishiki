@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
+.venv/
 .chishiki-update.lock
 .chishiki-update-transaction/
 
