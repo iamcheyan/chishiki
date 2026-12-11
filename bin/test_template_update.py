@@ -52,6 +52,36 @@ class UpdateTests(unittest.TestCase):
             return b'import template_update\n# /api/update'
         return b'new script' if url.endswith('web/js/test.js') else b'new page'
 
+    def test_process_lock_rejects_concurrent_recovery(self):
+        code = ('import sys; from pathlib import Path; '
+                'from template_update_bootstrap import recover; '
+                'recover(Path(sys.argv[1]))')
+        with bootstrap._root_lock(self.root):
+            result = subprocess.run([sys.executable, '-c', code, str(self.root)],
+                                    cwd=Path(__file__).parent, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('update already running', result.stderr)
+        self.assertEqual(bootstrap.recover(self.root), 'none')
+
+    def test_lock_symlink_rejected(self):
+        victim = self.root / 'victim'
+        victim.write_bytes(b'untouched')
+        try:
+            (self.root / bootstrap.LOCKFILE).symlink_to(victim)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        with self.assertRaises((OSError, bootstrap.UpdateError)):
+            bootstrap.recover(self.root)
+        self.assertEqual(victim.read_bytes(), b'untouched')
+
+    def test_windows_reserved_and_case_colliding_names_rejected(self):
+        for name in ('web/CON.js', 'web/nul/file.js', 'bin/APP.py', 'web/lpt1.txt'):
+            with self.subTest(name=name):
+                self.assertFalse(bootstrap.valid_name(name))
+        hashes = dict(self.baseline, **{'web/INDEX.html': 'a' * 64})
+        with self.assertRaises(updater.UpdateError):
+            updater.validate_upstream_manifest(json.dumps({'hashes': hashes}).encode())
+
     def test_upstream_manifest_validates_dynamic_paths(self):
         hashes = dict(self.baseline, **{'bin/new_module.py': 'a' * 64})
         self.assertEqual(updater.validate_upstream_manifest(json.dumps({'hashes': hashes}).encode()), hashes)
@@ -110,7 +140,10 @@ class UpdateTests(unittest.TestCase):
             updater.update(self.root, self.docs, self.download_nested)
         self.assertEqual(parent.read_text(), 'user file')
         parent.unlink()
-        parent.symlink_to(self.docs, target_is_directory=True)
+        try:
+            parent.symlink_to(self.docs, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
         with self.assertRaises(updater.UpdateError):
             updater.update(self.root, self.docs, self.download_nested)
         parent.unlink()
@@ -282,7 +315,10 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.update(self.root, self.docs, self.download)
         page.unlink()
-        page.symlink_to(self.docs / 'README.md')
+        try:
+            page.symlink_to(self.docs / 'README.md')
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
         with self.assertRaises(updater.UpdateError):
             updater.update(self.root, self.docs, self.download)
         self.assertEqual((self.docs / 'README.md').read_text(), 'private')

@@ -37,8 +37,9 @@ python3 scripts/generate_template_manifest.py --check
 
 ## 前提環境
 
-- **Python 3.10 以上**（`fcntl` を使用するため Linux / macOS などの Unix 系環境）
-- 仮想環境を使う場合は Python の `venv` と `pip`。Debian では必要に応じて `sudo apt install python3 python3-venv` を実行してください。
+- **Python 3.10 以上**（Windows、macOS、Linux）。仮想環境には Python の `venv` と `pip` を使います。
+- Debian / Ubuntu では必要に応じて `sudo apt install python3 python3-venv python3-pip` を実行してください。macOS では Python 3 をインストールし、`python3 --version` で確認してください。
+- Windows では [python.org](https://www.python.org/downloads/windows/) などから Python をインストールし、PowerShell で `py --version` を確認してください。
 
 現在の Chishiki は Python 標準ライブラリのみを使用するため、[requirements.txt](requirements.txt) にインストール対象の外部パッケージはありません。Node.js / npm も通常の起動には不要です。オンライン更新には GitHub への HTTPS 接続が必要です。
 
@@ -55,6 +56,8 @@ cd chishiki
 
 ### 2. Python の依存関係を準備
 
+#### Linux / macOS
+
 リポジトリのルートで次を実行します。仮想環境は任意ですが、他の Python プロジェクトとの分離に便利です。
 
 ```bash
@@ -63,9 +66,23 @@ python3 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-現在の `requirements.txt` は外部パッケージなしのため、最後のコマンドは何もインストールしません。仮想環境を使わない場合、Python 3.10 以上だけで起動できます。
+#### Windows PowerShell
 
-### 3. 初回起動
+リポジトリのルートで実行します。仮想環境の Python を直接指定するため、PowerShell の実行ポリシーを変更する必要はありません。
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe bin/app.py --host 127.0.0.1 --port 8850
+```
+
+ブラウザで `http://127.0.0.1:8850/` を開き、停止には `Ctrl+C` を押します。別のドキュメントディレクトリは `--docs-dir "C:\path\to\docs"` で指定できます。`py` が使えない場合は、インストール済みの Python 3.10 以上を `python` などで指定してください。
+
+現在の `requirements.txt` は外部パッケージなしのため、インストールコマンドは何もインストールしません。仮想環境を使わない場合、Python 3.10 以上だけで起動できます。Windows 対応は CI で検証中です。リンク作成の権限やファイルシステムに依存するテストがあるため、実行環境によっては失敗する場合があります。
+
+### 3. 初回起動（Linux / macOS）
+
+Windows では上記 PowerShell の起動コマンドを使用してください。
 
 ```bash
 python3 bin/app.py --host 127.0.0.1 --port 8850
@@ -192,6 +209,19 @@ python bin/app.py --clean-assets --no-serve
 | **未使用画像削除＋起動** | `python bin/app.py --clean-assets` |
 | **未使用画像削除のみ** | `python bin/app.py --clean-assets --no-serve` |
 > **注意**: オプションは順不同で指定できます。
+
+---
+
+## テストと CI
+
+リポジトリのルートから、既存の unittest とテンプレートの清単検証を実行できます。
+
+```bash
+python -m unittest discover -s bin -p 'test*.py' -v
+python scripts/generate_template_manifest.py --check
+```
+
+Windows PowerShell では `python` の代わりに `.\.venv\Scripts\python.exe` を使用できます。GitHub Actions は Windows、macOS、Linux の Python 3.10 と 3.12 で両方を実行します。テストにはシンボリックリンク作成が含まれます。Windows では開発者モードまたは適切な権限が必要です。`run.sh` と同梱の systemd サービスは Unix 向けなので、Windows では上記の Python コマンドを使用してください。
 
 ---
 

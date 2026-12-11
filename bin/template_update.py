@@ -1,6 +1,5 @@
 """Update only known upstream application files, preserving local edits and data."""
 import hashlib
-import fcntl
 import json
 import os
 import contextlib
@@ -34,7 +33,7 @@ BASELINE = {
 }
 
 from template_update_bootstrap import (UpdateError, LOCK, TXN, LOCKFILE, MANIFEST,
-    _root_lock, _recover, recover, _target, _write_file, _sync_dir, _journal, _cleanup, valid_name)
+    _root_lock, _recover, recover, _target, _write_file, _sync_dir, _journal, _cleanup, _is_link, valid_name)
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -92,7 +91,7 @@ def validate_upstream_manifest(data):
             for value in hashes.values()
         ):
             raise ValueError('invalid hashes')
-        if (len(hashes) > 256 or 'bin/chishiki_app.py' not in hashes
+        if (len(hashes) > 256 or len({name.lower() for name in hashes if isinstance(name, str)}) != len(hashes) or 'bin/chishiki_app.py' not in hashes
                 or 'bin/template_update.py' not in hashes and 'bin/template_update.py' in BASELINE
                 or any(not valid_name(name) for name in hashes)):
             raise UpdateError('upstream template file list invalid; manual upgrade required')
@@ -104,13 +103,13 @@ def validate_upstream_manifest(data):
 def _update(root, docs_dir, download):
     # Refuse symlinks anywhere in a target path, including final files.
     manifest_path = root / 'bin' / '.template-manifest.json'
-    if manifest_path.is_symlink() or manifest_path.parent.is_symlink():
+    if _is_link(manifest_path) or _is_link(manifest_path.parent):
         raise UpdateError('manifest symlink rejected')
     try:
         manifest_bytes = manifest_path.read_bytes()
         manifest = json.loads(manifest_bytes)
         hashes = manifest['hashes']
-        if (not isinstance(hashes, dict) or len(hashes) > 256 or 'bin/chishiki_app.py' not in hashes
+        if (not isinstance(hashes, dict) or len(hashes) > 256 or len({name.lower() for name in hashes if isinstance(name, str)}) != len(hashes) or 'bin/chishiki_app.py' not in hashes
                 or any(not valid_name(k) or not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{64}', v) for k, v in hashes.items())):
             raise ValueError('invalid hashes')
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -121,7 +120,7 @@ def _update(root, docs_dir, download):
         if path == docs_dir or docs_dir in path.parents or path in docs_dir.parents:
             raise UpdateError('template overlaps documents: ' + name)
         for part in (path, *list(path.parents)[:len(path.relative_to(root).parts)-1]):
-            if part.is_symlink():
+            if _is_link(part):
                 raise UpdateError('symlink rejected: ' + name)
         try:
             data = path.read_bytes()
@@ -136,7 +135,8 @@ def _update(root, docs_dir, download):
             raise UpdateError('invalid upstream revision')
         upstream_hashes = validate_upstream_manifest(download(RAW.format(sha, 'bin/.template-manifest.json')))
         names = set(upstream_hashes) | set(hashes)
-        if any('/'.join(name.split('/')[:i]) in names
+        lower_names = {name.lower() for name in names}
+        if len(lower_names) != len(names) or any('/'.join(name.split('/')[:i]).lower() in lower_names
                for name in names for i in range(1, len(name.split('/')))):
             raise UpdateError('template file and directory conflict; manual upgrade required')
         for name in upstream_hashes.keys() - hashes.keys():
@@ -202,10 +202,10 @@ def _transaction(root, files, originals):
                     if not parent.exists():
                         parent.mkdir()
                         _sync_dir(parent.parent)
-                    if parent.is_symlink() or not parent.is_dir() or parent.stat().st_dev != root.stat().st_dev:
+                    if _is_link(parent) or not parent.is_dir() or parent.stat().st_dev != root.stat().st_dev:
                         raise UpdateError('invalid template directory: ' + entry['name'])
                 target = _target(root, entry['name'], allow_missing=True)
-                os.link(txn / ('stage-' + str(i)), target, follow_symlinks=False)
+                os.link(txn / ('stage-' + str(i)), target)
                 (txn / ('stage-' + str(i))).unlink()
             else:
                 if digest(target.read_bytes()) != entry['old']:

@@ -3,7 +3,7 @@
     "bin/build_search_index.py": "fde91c7b90c2f4774921038ac39260fc2ad6f60600019c562af516dd9e233a83",
     "bin/chishiki_app.py": "36e47d639942e4a3e1356670702a2a115a22db24496806b0e5825cea46782acb",
     "bin/mdrender.py": "2ea71dab8b726c6e43cb612448b4388afdc0fb3832bd574cd53357cbc16f5580",
-    "bin/template_update.py": "2daddbe97447e8d90d029400aab7bee75e480ebf0b7de7510a1dc58d5f28af6d",
+    "bin/template_update.py": "d4965dbd284df73ee02ccbf24eab4556c6db44ca30b8c09f0952a7d689c8bd23",
     "web/app.css": "d49580a210d2a703b41f915d9dd37ab7ca8e760c0d7a1a1c90424bcf66d8f44a",
     "web/index.html": "568285db54bb09cef95901a019a8214b58e0341ba4585d28ccf5c89567fce916",
     "web/js/app.js": "35e928f8f897110373805fbe150231d131c330855b2b41a89f39d543d7310370",

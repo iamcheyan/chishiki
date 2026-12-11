@@ -1,0 +1,7 @@
+# The manifest hashes exact repository bytes, including any binary web assets.
+/web/** -text
+/bin/build_search_index.py -text
+/bin/chishiki_app.py -text
+/bin/mdrender.py -text
+/bin/template_update.py -text
+/bin/.template-manifest.json -text
