@@ -20,7 +20,9 @@ class UpdateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # The updater resolves its root; Windows may canonicalize temp paths
+        # (for example, short names or junctions), so fault injection must too.
+        self.root = Path(self.tmp.name).resolve()
         self.docs = self.root / 'docs'
         self.docs.mkdir()
         (self.docs / 'README.md').write_text('private')
