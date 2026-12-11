@@ -34,7 +34,7 @@ BASELINE = {
 }
 
 from template_update_bootstrap import (UpdateError, LOCK, TXN, LOCKFILE, MANIFEST,
-    _root_lock, _recover, recover, _target, _write_file, _sync_dir, _journal, _cleanup)
+    _root_lock, _recover, recover, _target, _write_file, _sync_dir, _journal, _cleanup, valid_name)
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -56,7 +56,7 @@ def digest(data):
 def startup_hashes(root):
     """Capture the template files visible to this process at startup."""
     hashes = {}
-    for name in BASELINE:
+    for name in (*BASELINE, MANIFEST):
         try:
             path = Path(root) / name
             hashes[name] = digest(path.read_bytes()) if not path.is_symlink() else None
@@ -92,8 +92,10 @@ def validate_upstream_manifest(data):
             for value in hashes.values()
         ):
             raise ValueError('invalid hashes')
-        if set(hashes) != set(BASELINE):
-            raise UpdateError('upstream template file list changed; manual upgrade required')
+        if (len(hashes) > 256 or 'bin/chishiki_app.py' not in hashes
+                or 'bin/template_update.py' not in hashes and 'bin/template_update.py' in BASELINE
+                or any(not valid_name(name) for name in hashes)):
+            raise UpdateError('upstream template file list invalid; manual upgrade required')
         return hashes
     except (ValueError, KeyError, TypeError) as exc:
         raise UpdateError('upstream template manifest missing or invalid; manual upgrade required') from exc
@@ -108,7 +110,8 @@ def _update(root, docs_dir, download):
         manifest_bytes = manifest_path.read_bytes()
         manifest = json.loads(manifest_bytes)
         hashes = manifest['hashes']
-        if set(hashes) != set(BASELINE) or any(not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{64}', v) for v in hashes.values()):
+        if (not isinstance(hashes, dict) or len(hashes) > 256 or 'bin/chishiki_app.py' not in hashes
+                or any(not valid_name(k) or not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{64}', v) for k, v in hashes.items())):
             raise ValueError('invalid hashes')
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise UpdateError('installed template manifest missing or invalid') from exc
@@ -132,7 +135,19 @@ def _update(root, docs_dir, download):
         if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{40}', sha):
             raise UpdateError('invalid upstream revision')
         upstream_hashes = validate_upstream_manifest(download(RAW.format(sha, 'bin/.template-manifest.json')))
-        files = {name: download(RAW.format(sha, name)) for name in BASELINE}
+        names = set(upstream_hashes) | set(hashes)
+        if any('/'.join(name.split('/')[:i]) in names
+               for name in names for i in range(1, len(name.split('/')))):
+            raise UpdateError('template file and directory conflict; manual upgrade required')
+        for name in upstream_hashes.keys() - hashes.keys():
+            path = root / name
+            if path == docs_dir or docs_dir in path.parents or path in docs_dir.parents:
+                raise UpdateError('template overlaps documents: ' + name)
+            path = _target(root, name, allow_missing=True)
+            if path.exists():
+                raise UpdateError('new template conflicts with existing file: ' + name)
+            originals[name] = None
+        files = {name: download(RAW.format(sha, name)) for name in upstream_hashes}
         if any(digest(data) != upstream_hashes[name] for name, data in files.items()):
             raise UpdateError('upstream template does not match its manifest; manual upgrade required')
         if b'/api/update' not in files['bin/chishiki_app.py'] or b'import template_update' not in files['bin/chishiki_app.py']:
@@ -142,39 +157,63 @@ def _update(root, docs_dir, download):
     except Exception as exc:
         raise UpdateError('upstream download failed') from exc
     # Avoid rewriting unchanged templates and an unnecessary service restart.
-    if all(files[name] == originals[name] for name in files):
+    if set(files) == set(originals) and all(files[name] == originals[name] for name in files):
         return {'revision': sha, 'updated': [], 'restart_required': False}
     # Manifest is generated locally, never accepted from upstream.
     manifest_name = 'bin/.template-manifest.json'
     originals[manifest_name] = manifest_bytes
     files[manifest_name] = (json.dumps({'revision': sha, 'hashes': {n: digest(data) for n, data in files.items()}}, sort_keys=True, indent=2) + '\n').encode()
+    for name in hashes.keys() - upstream_hashes.keys():
+        files[name] = None
     _transaction(root, files, originals)
-    return {'revision': sha, 'updated': list(BASELINE), 'restart_required': True}
+    return {'revision': sha, 'updated': list(dict.fromkeys((*upstream_hashes, *hashes))), 'restart_required': True}
 
 def _transaction(root, files, originals):
     txn = root / TXN
     entries = []
     for name in files:
-        target = _target(root, name)
-        if target.stat().st_dev != root.stat().st_dev:
+        old = originals[name]
+        target = _target(root, name, allow_missing=old is None)
+        ancestor = target.parent if old is None else target
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        if ancestor.stat().st_dev != root.stat().st_dev:
             raise UpdateError('template on different filesystem: ' + name)
-        entries.append({'name': name, 'old': digest(originals[name]),
-                        'new': digest(files[name]), 'mode': target.stat().st_mode & 0o777})
+        entries.append({'name': name, 'old': digest(old) if old is not None else None,
+                        'new': digest(files[name]) if files[name] is not None else None, 'mode': target.stat().st_mode & 0o777 if old is not None else 0o644})
     try:
         txn.mkdir(mode=0o700)
         _sync_dir(root)
         for i, entry in enumerate(entries):
             name = entry['name']
-            _write_file(txn / ('backup-' + str(i)), originals[name], entry['mode'])
-            _write_file(txn / ('stage-' + str(i)), files[name], entry['mode'])
+            if originals[name] is not None:
+                _write_file(txn / ('backup-' + str(i)), originals[name], entry['mode'])
+            if files[name] is not None:
+                _write_file(txn / ('stage-' + str(i)), files[name], entry['mode'])
         _sync_dir(txn)
         record = {'state': 'prepared', 'entries': entries}
         _journal(txn, record)
         for i, entry in enumerate(entries):
-            target = _target(root, entry['name'])
-            if digest(target.read_bytes()) != entry['old']:
-                raise UpdateError('template changed during update: ' + entry['name'])
-            os.replace(txn / ('stage-' + str(i)), target)
+            target = _target(root, entry['name'], allow_missing=entry['old'] is None)
+            if entry['old'] is None:
+                parent = root
+                for part in Path(entry['name']).parts[:-1]:
+                    parent = parent / part
+                    if not parent.exists():
+                        parent.mkdir()
+                        _sync_dir(parent.parent)
+                    if parent.is_symlink() or not parent.is_dir() or parent.stat().st_dev != root.stat().st_dev:
+                        raise UpdateError('invalid template directory: ' + entry['name'])
+                target = _target(root, entry['name'], allow_missing=True)
+                os.link(txn / ('stage-' + str(i)), target, follow_symlinks=False)
+                (txn / ('stage-' + str(i))).unlink()
+            else:
+                if digest(target.read_bytes()) != entry['old']:
+                    raise UpdateError('template changed during update: ' + entry['name'])
+                if entry['new'] is None:
+                    target.unlink()
+                else:
+                    os.replace(txn / ('stage-' + str(i)), target)
             _sync_dir(target.parent)
         record['state'] = 'committed'
         _journal(txn, record)

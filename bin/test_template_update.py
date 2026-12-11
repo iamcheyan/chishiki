@@ -52,13 +52,137 @@ class UpdateTests(unittest.TestCase):
             return b'import template_update\n# /api/update'
         return b'new script' if url.endswith('web/js/test.js') else b'new page'
 
-    def test_upstream_manifest_rejects_changed_file_list(self):
-        hashes = dict(self.baseline)
-        hashes['bin/new_module.py'] = 'a' * 64
-        with self.assertRaisesRegex(updater.UpdateError, 'manual upgrade required'):
-            updater.validate_upstream_manifest(json.dumps({'hashes': hashes}).encode())
-        self.assertEqual(updater.validate_upstream_manifest(
-            json.dumps({'hashes': self.baseline}).encode()), self.baseline)
+    def test_upstream_manifest_validates_dynamic_paths(self):
+        hashes = dict(self.baseline, **{'bin/new_module.py': 'a' * 64})
+        self.assertEqual(updater.validate_upstream_manifest(json.dumps({'hashes': hashes}).encode()), hashes)
+        for name in ('../escape', 'docs/note.md', 'bin/app.py', 'web/.git/config', 'web//evil.js'):
+            with self.subTest(name=name), self.assertRaises(updater.UpdateError):
+                updater.validate_upstream_manifest(json.dumps({'hashes': {**hashes, name: 'a' * 64}}).encode())
+
+    def download_with_new_file(self, url):
+        if url.endswith('bin/.template-manifest.json'):
+            manifest = json.loads(self.download(url))
+            manifest['hashes']['web/js/new.js'] = updater.digest(b'new file')
+            return json.dumps(manifest).encode()
+        if url.endswith('web/js/new.js'):
+            return b'new file'
+        return self.download(url)
+
+    def download_nested(self, url):
+        name = 'web/new/deep/file.js'
+        if url.endswith('bin/.template-manifest.json'):
+            manifest = json.loads(self.download(url))
+            manifest['hashes'][name] = updater.digest(b'nested file')
+            return json.dumps(manifest).encode()
+        if url.endswith(name):
+            return b'nested file'
+        return self.download(url)
+
+    def test_new_nested_file_and_repeated_update(self):
+        updater.update(self.root, self.docs, self.download_nested)
+        self.assertEqual((self.root / 'web/new/deep/file.js').read_bytes(), b'nested file')
+        self.assertFalse(updater.update(self.root, self.docs, self.download_nested)['restart_required'])
+        self.assertEqual((self.docs / 'README.md').read_text(), 'private')
+        self.assertEqual((self.docs / '.git/config').read_text(), 'private docs repo')
+
+    def test_nested_interruption_before_and_after_creation(self):
+        for after_creation in (False, True):
+            with self.subTest(after_creation=after_creation):
+                original = updater.os.link
+                def crash(src, dst, **kwargs):
+                    if Path(dst) == self.root / 'web/new/deep/file.js':
+                        if after_creation:
+                            original(src, dst, **kwargs)
+                        raise KeyboardInterrupt()
+                    return original(src, dst, **kwargs)
+                with patch.object(updater.os, 'link', side_effect=crash):
+                    with self.assertRaises(KeyboardInterrupt):
+                        updater.update(self.root, self.docs, self.download_nested)
+                self.assertEqual(bootstrap.recover(self.root), 'rolled_back')
+                self.assertFalse((self.root / 'web/new/deep/file.js').exists())
+                for name, data in self.original.items():
+                    self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_nested_parent_conflicts_and_docs_overlap(self):
+        parent = self.root / 'web/new'
+        parent.write_text('user file')
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, self.download_nested)
+        self.assertEqual(parent.read_text(), 'user file')
+        parent.unlink()
+        parent.symlink_to(self.docs, target_is_directory=True)
+        with self.assertRaises(updater.UpdateError):
+            updater.update(self.root, self.docs, self.download_nested)
+        parent.unlink()
+        with self.assertRaisesRegex(updater.UpdateError, 'overlaps documents'):
+            updater.update(self.root, self.root / 'web/new', self.download_nested)
+        self.assertFalse(parent.exists())
+
+    def test_file_to_directory_migration_is_rejected(self):
+        (self.root / 'web/js/old').write_bytes(b'old file')
+        self.baseline['web/js/old'] = updater.digest(b'old file')
+        (self.root / 'bin/.template-manifest.json').write_text(json.dumps({'hashes': self.baseline}))
+        def download(url):
+            if url.endswith('bin/.template-manifest.json'):
+                manifest = json.loads(self.download_nested(url))
+                manifest['hashes']['web/js/old/child.js'] = updater.digest(b'child')
+                return json.dumps(manifest).encode()
+            return self.download_nested(url)
+        with self.assertRaisesRegex(updater.UpdateError, 'file and directory conflict'):
+            updater.update(self.root, self.docs, download)
+        self.assertEqual((self.root / 'web/js/old').read_bytes(), b'old file')
+        self.assertFalse((self.root / updater.TXN).exists())
+
+    def test_new_file_installed_and_repeat_update(self):
+        result = updater.update(self.root, self.docs, self.download_with_new_file)
+        self.assertIn('web/js/new.js', result['updated'])
+        self.assertEqual((self.root / 'web/js/new.js').read_bytes(), b'new file')
+        self.assertFalse(updater.update(self.root, self.docs, self.download_with_new_file)['restart_required'])
+        updater.update(self.root, self.docs, self.download)
+        self.assertFalse((self.root / 'web/js/new.js').exists())
+
+    def test_new_file_conflict_and_documents_are_preserved(self):
+        new = self.root / 'web/js/new.js'
+        new.write_text('user file')
+        with self.assertRaisesRegex(updater.UpdateError, 'conflicts'):
+            updater.update(self.root, self.docs, self.download_with_new_file)
+        self.assertEqual(new.read_text(), 'user file')
+        new.unlink()
+        with self.assertRaisesRegex(updater.UpdateError, 'overlaps documents'):
+            updater.update(self.root, self.root / 'web/js', self.download_with_new_file)
+
+    def test_deleted_file_recovers_after_interruption(self):
+        updater.update(self.root, self.docs, self.download_with_new_file)
+        # Deletions follow the manifest; crash during the committed journal write.
+        original_journal = updater._journal
+        def crash_commit(txn, record):
+            if record['state'] == 'committed':
+                raise KeyboardInterrupt()
+            return original_journal(txn, record)
+        with patch.object(updater, '_journal', side_effect=crash_commit):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download)
+        self.assertFalse((self.root / 'web/js/new.js').exists())
+        self.assertEqual(bootstrap.recover(self.root), 'rolled_back')
+        self.assertEqual((self.root / 'web/js/new.js').read_bytes(), b'new file')
+        (self.root / 'web/js/new.js').write_text('local edit')
+        with self.assertRaisesRegex(updater.UpdateError, 'locally modified'):
+            updater.update(self.root, self.docs, self.download)
+
+    def test_new_file_is_removed_on_interrupted_transaction(self):
+        replace = updater.os.replace
+        def crash(src, dst):
+            if Path(dst) == self.root / 'bin/.template-manifest.json':
+                raise KeyboardInterrupt()
+            return replace(src, dst)
+        with patch.object(updater.os, 'replace', side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                updater.update(self.root, self.docs, self.download_with_new_file)
+        self.assertTrue((self.root / 'web/js/new.js').exists())
+        self.assertEqual(bootstrap.recover(self.root), 'rolled_back')
+        self.assertFalse((self.root / 'web/js/new.js').exists())
+        for name, data in self.original.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
 
     def test_interrupted_update_recovers_on_next_call(self):
         replace = updater.os.replace

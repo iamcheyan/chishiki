@@ -50,19 +50,24 @@ def _root_lock(root):
         os.close(fd)
 
 
-def _target(root, name):
-    if name not in set(BASELINE) | {MANIFEST}:
+def valid_name(name):
+    return (isinstance(name, str) and bool(re.fullmatch(r'(?:bin|web)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?', name))
+            and name not in ('bin/app.py', 'bin/template_update_bootstrap.py'))
+
+
+def _target(root, name, allow_missing=False):
+    if name != MANIFEST and not valid_name(name):
         raise UpdateError('transaction path rejected')
     parts = Path(name).parts
-    if not parts or any(part in ('', '.', '..', '.git') for part in parts) or Path(name).is_absolute():
-        raise UpdateError('transaction path rejected')
     path = root
-    for part in parts:
+    for index, part in enumerate(parts):
         path = path / part
         if path.is_symlink():
             raise UpdateError('symlink rejected: ' + name)
-    if not path.is_file():
-        raise UpdateError('template missing: ' + name)
+        if index < len(parts) - 1 and path.exists() and not path.is_dir():
+            raise UpdateError('template parent is not a directory: ' + name)
+    if not path.is_file() and not (allow_missing and not path.exists()):
+        raise UpdateError('template missing or invalid: ' + name)
     return path
 
 
@@ -131,10 +136,13 @@ def _recover(root):
         if state not in ('prepared', 'committed') or not isinstance(entries, list):
             raise ValueError('invalid state')
         names = [e['name'] for e in entries]
-        if len(names) != len(set(names)) or set(names) != set(BASELINE) | {MANIFEST}:
+        if (len(names) != len(set(names)) or MANIFEST not in names
+                or any(name != MANIFEST and not valid_name(name) for name in names)):
             raise ValueError('invalid file list')
         for entry in entries:
-            if any(not isinstance(entry[k], str) or not re.fullmatch(r'[0-9a-f]{64}', entry[k]) for k in ('old', 'new')):
+            if ((entry['new'] is None and entry['old'] is None)
+                    or (entry['new'] is not None and (not isinstance(entry['new'], str) or not re.fullmatch(r'[0-9a-f]{64}', entry['new'])))
+                    or (entry['old'] is not None and (not isinstance(entry['old'], str) or not re.fullmatch(r'[0-9a-f]{64}', entry['old'])))):
                 raise ValueError('invalid digest')
             if type(entry['mode']) is not int or not 0 <= entry['mode'] <= 0o777:
                 raise ValueError('invalid mode')
@@ -143,8 +151,8 @@ def _recover(root):
     if state == 'committed':
         for entry in entries:
             try:
-                target = _target(root, entry['name'])
-                valid = digest(target.read_bytes()) == entry['new']
+                target = _target(root, entry['name'], allow_missing=entry['new'] is None)
+                valid = (digest(target.read_bytes()) if target.exists() else None) == entry['new']
             except (OSError, UpdateError):
                 valid = False
             if not valid:
@@ -154,19 +162,24 @@ def _recover(root):
     # Check all targets and backups before changing anything. This also protects
     # edits made after a crash from being overwritten during recovery.
     for i, entry in enumerate(entries):
-        target = _target(root, entry['name'])
+        target = _target(root, entry['name'], allow_missing=entry['old'] is None or entry['new'] is None)
         backup = txn / ('backup-' + str(i))
-        if backup.is_symlink() or not backup.is_file() or digest(backup.read_bytes()) != entry['old']:
+        if entry['old'] is not None and (backup.is_symlink() or not backup.is_file() or digest(backup.read_bytes()) != entry['old']):
             raise UpdateError('invalid transaction backup; backups retained')
-        if digest(target.read_bytes()) not in (entry['old'], entry['new']):
+        current = digest(target.read_bytes()) if target.exists() else None
+        if current not in (entry['old'], entry['new']):
             raise UpdateError('recovery conflict; local changes retained: ' + entry['name'])
     for i, entry in enumerate(entries):
-        target = _target(root, entry['name'])
-        current = digest(target.read_bytes())
+        target = _target(root, entry['name'], allow_missing=entry['old'] is None or entry['new'] is None)
+        current = digest(target.read_bytes()) if target.exists() else None
         if current == entry['old']:
             continue
         if current != entry['new']:
             raise UpdateError('recovery conflict; local changes retained: ' + entry['name'])
+        if entry['old'] is None:
+            target.unlink()
+            _sync_dir(target.parent)
+            continue
         temp = txn / ('restore-' + str(i))
         if temp.exists() or temp.is_symlink():
             temp.unlink()
