@@ -54,6 +54,22 @@ class UpdateTests(unittest.TestCase):
             return b'import template_update\n# /api/update'
         return b'new script' if url.endswith('web/js/test.js') else b'new page'
 
+    def test_check_is_read_only_and_confirmed_revision_cannot_change(self):
+        before = (self.root / updater.MANIFEST).read_bytes()
+        result = updater.check(self.root, self.download)
+        self.assertTrue(result['available'])
+        self.assertEqual((self.root / updater.MANIFEST).read_bytes(), before)
+        with self.assertRaisesRegex(updater.UpdateError, 'revision changed'):
+            updater.update(self.root, self.docs, self.download, expected_revision='b' * 40)
+        self.assertEqual((self.root / updater.MANIFEST).read_bytes(), before)
+        self.assertFalse((self.root / updater.TXN).exists())
+        phases = []
+        updater.update(self.root, self.docs, self.download, expected_revision=result['revision'],
+                       progress=lambda **state: phases.append(state))
+        self.assertIn({'phase': 'downloading', 'completed': 3, 'total': 3}, phases)
+        self.assertEqual(phases[-1]['phase'], 'installing')
+        self.assertFalse(updater.check(self.root, self.download)['available'])
+
     def test_process_lock_rejects_concurrent_recovery(self):
         code = ('import sys; from pathlib import Path; '
                 'from template_update_bootstrap import recover; '
@@ -350,6 +366,79 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), data)
 
 class EndpointTests(unittest.TestCase):
+    def test_check_start_progress_and_failure(self):
+        import chishiki_app as app
+        server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+        self.addCleanup(conn.close)
+        host = '127.0.0.1:' + str(server.server_port)
+        headers = {'Host': host, 'Origin': 'http://' + host, 'Content-Type': 'application/json',
+                   'X-Update-Token': app.UPDATE_TOKEN}
+        def request(method, path, body=None, hdrs=None):
+            conn.request(method, path, body, hdrs or headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def update(root, docs, expected_revision, progress):
+            try:
+                self.assertEqual(expected_revision, 'a' * 40)
+                with updater.LOCK:
+                    progress(phase='downloading', completed=1, total=3)
+                    entered.set()
+                    release.wait(3)
+                raise updater.UpdateError('download failed')
+            finally:
+                finished.set()
+        self.addCleanup(release.set)
+        self.addCleanup(finished.wait, 4)
+        with patch.object(app, 'UPDATE_STATE', {'state': 'idle', 'phase': None, 'completed': 0, 'total': None,
+                                               'revision': None, 'available': None, 'error': None, 'restart_required': False}), \
+             patch.object(app.Handler, 'allowed_origins', {('http', '127.0.0.1', server.server_port)}), \
+             patch.object(updater, 'restart_required', return_value=False), \
+             patch.object(updater, 'check', side_effect=[{'available': True, 'revision': 'b' * 40},
+                                                         {'available': True, 'revision': 'a' * 40}]), \
+             patch.object(updater, 'update', side_effect=update) as update_mock:
+            confirmed = json.dumps({'confirm': True, 'revision': 'a' * 40})
+            self.assertEqual(request('POST', '/api/update', confirmed)[0], 409)
+            for body in ('{}', '{"confirm":true}', '{"confirm":true,"revision":null}',
+                         '{"confirm":true,"revision":""}', '{"confirm":1,"revision":"a"}',
+                         '{"confirm":true,"revision":"a","url":"https://evil"}'):
+                self.assertEqual(request('POST', '/api/update', body)[0], 400)
+            self.assertEqual(request('GET', '/api/update/check', hdrs={'Host': 'evil.example'})[0], 403)
+            status, first = request('GET', '/api/update/check')
+            self.assertEqual((status, first['revision']), (200, 'b' * 40))
+            self.assertEqual(request('GET', '/api/update/check')[0], 200)
+            stale = json.dumps({'confirm': True, 'revision': first['revision']})
+            self.assertEqual(request('POST', '/api/update', stale)[0], 409)
+            update_mock.assert_not_called()
+            self.assertEqual(request('POST', '/api/update', confirmed)[0], 202)
+            self.assertTrue(entered.wait(3))
+            status, state = request('GET', '/api/update/progress')
+            self.assertEqual((status, state['state'], state['completed'], state['total']), (200, 'running', 1, 3))
+            self.assertEqual(request('GET', '/api/update/check')[0], 409)
+            release.set()
+            self.assertTrue(finished.wait(3))
+            for _ in range(100):
+                state = request('GET', '/api/update/progress')[1]
+                if state['state'] == 'failed':
+                    break
+            self.assertEqual(state['error'], 'download failed')
+
+    def test_worker_records_success_and_restart(self):
+        import chishiki_app as app
+        state = {'state': 'running'}
+        result = {'revision': 'a' * 40, 'updated': ['web/index.html'], 'restart_required': True}
+        with patch.object(app, 'UPDATE_STATE', state), patch.object(updater, 'update', return_value=result):
+            app._run_update(Path('/tmp'), 'a' * 40)
+        self.assertEqual(state['state'], 'completed')
+        self.assertTrue(state['restart_required'])
+        self.assertEqual(state['updated'], ['web/index.html'])
+
     def test_restart_barrier_and_status(self):
         import chishiki_app as app
         server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
@@ -370,6 +459,10 @@ class EndpointTests(unittest.TestCase):
                 self.assertEqual(response.status, 503, (method, path))
             conn.request('GET', '/api/update/status')
             response = conn.getresponse()
+            self.assertTrue(json.loads(response.read())['restart_required'])
+            conn.request('GET', '/api/update/progress')
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
             self.assertTrue(json.loads(response.read())['restart_required'])
             conn.request('GET', '/api/update-token')
             response = conn.getresponse()
@@ -400,10 +493,12 @@ class EndpointTests(unittest.TestCase):
             response = conn.getresponse()
             return response.status, json.loads(response.read())
 
-        with patch.object(app.Handler, 'allowed_origins', {('https', 'kb.example', 443), ('http', '127.0.0.1', server.server_port)}), \
+        state = {'state': 'idle'}
+        with patch.object(app, 'UPDATE_STATE', state), \
+             patch.object(app.Handler, 'allowed_origins', {('https', 'kb.example', 443), ('http', '127.0.0.1', server.server_port)}), \
              patch.object(app.template_update, 'restart_required', return_value=False), \
-             patch.object(app.template_update, 'update') as update:
-            update.return_value = {'revision': 'a' * 40, 'updated': [], 'restart_required': True}
+             patch.object(app.template_update, 'check', return_value={'available': True, 'revision': 'a' * 40}), \
+             patch.object(app, '_run_update') as run_update:
             for headers in ({'Host': 'evil.example'},
                             {'Host': host, 'Origin': 'http://evil.example'},
                             {'Host': host, 'Sec-Fetch-Site': 'cross-site'},
@@ -421,13 +516,17 @@ class EndpointTests(unittest.TestCase):
             missing = dict(base)
             del missing['Origin']
             self.assertEqual(request('POST', '/api/update', missing, '{}')[0], 403)
-            update.assert_not_called()
-            self.assertEqual(request('POST', '/api/update', base, '{}')[0], 200)
+            run_update.assert_not_called()
+            self.assertEqual(request('POST', '/api/update', base, '{}')[0], 400)
+            self.assertEqual(request('GET', '/api/update/check', base)[0], 200)
+            confirmed = json.dumps({'confirm': True, 'revision': 'a' * 40})
+            self.assertEqual(request('POST', '/api/update', base, confirmed)[0], 202)
             proxy = {'Host': 'kb.example', 'Origin': 'https://kb.example'}
             status, payload = request('GET', '/api/update-token', proxy)
             self.assertEqual(status, 200)
-            self.assertEqual(request('POST', '/api/update', {**proxy, 'Content-Type': 'application/json', 'X-Update-Token': payload['token']}, '{}')[0], 200)
-            self.assertEqual(update.call_count, 2)
+            state['state'] = 'checked'
+            self.assertEqual(request('POST', '/api/update', {**proxy, 'Content-Type': 'application/json', 'X-Update-Token': payload['token']}, confirmed)[0], 202)
+            self.assertEqual(run_update.call_count, 2)
 
 if __name__ == '__main__':
     unittest.main()

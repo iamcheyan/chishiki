@@ -1,12 +1,12 @@
 /* app.js — 引导 + hash 路由 + 快捷键 + 抽屉/大纲/返回顶部 */
 const VSN = (import.meta.url.match(/\?v=\d+/) || [''])[0];
-import { $, $$, showdialog } from './ui.js?v=30';
-import * as tree from './tree.js?v=30';
-import * as viewer from './viewer.js?v=30';
-import * as editor from './editor.js?v=30';
-import * as search from './search.js?v=30';
-import * as gallery from './gallery.js?v=30';
-import * as health from './health.js?v=30';
+import { $, $$, showdialog } from './ui.js?v=31';
+import * as tree from './tree.js?v=31';
+import * as viewer from './viewer.js?v=31';
+import * as editor from './editor.js?v=31';
+import * as search from './search.js?v=31';
+import * as gallery from './gallery.js?v=31';
+import * as health from './health.js?v=31';
 
 /* 固定 GitHub Light，不再读取旧主题偏好。 */
 document.documentElement.dataset.theme = 'github-light';
@@ -153,32 +153,88 @@ function hideMobileOutline() {
   $('#outline').removeAttribute('mobile-panel');
   $('#btn-outline').setAttribute('aria-expanded', 'false');
 }
+async function updateRequest(url, options = {}) {
+  const response = await fetch(url, { cache: 'no-store', ...options });
+  let data;
+  try { data = await response.json(); } catch { throw new Error(`Invalid response from ${url} (HTTP ${response.status}).`); }
+  if (!response.ok || data?.ok !== true) throw new Error(data?.error || data?.message || `HTTP ${response.status}`);
+  return data;
+}
+
 $('#btn-update').addEventListener('click', async e => {
   const button = e.currentTarget;
   button.disabled = true;
-  const confirmed = await showdialog({
-    title: 'Online update',
-    message: 'Save any open drafts before continuing. Application files with local changes are not overwritten. If an update is installed, restart the Python service before using the app again.',
-    okText: 'Update', cancelText: 'Cancel',
-  });
-  if (!confirmed) { button.disabled = false; return; }
+  let panel;
+  let polling = false;
+  let pollPromise;
   try {
-    const tokenResponse = await fetch('/api/update-token', { cache: 'no-store' });
-    const tokenResult = await tokenResponse.json();
-    if (!tokenResponse.ok || tokenResult.ok !== true || typeof tokenResult.token !== 'string') {
-      throw new Error(tokenResult.error || 'Unable to authorize update.');
+    const check = await updateRequest('/api/update/check');
+    if (typeof check.available !== 'boolean') throw new Error('Update check response is missing available.');
+    if (!check.available) {
+      await showdialog({ title: 'Online update', message: check.message || 'Already up to date.', okText: 'OK' });
+      return;
     }
-    const response = await fetch('/api/update', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Update-Token': tokenResult.token }, body: '{}',
+    const confirmed = await showdialog({
+      title: 'Update available',
+      message: (check.message ? check.message + '\n\n' : '') + 'Save any open drafts before continuing. Restart the server after the update.',
+      okText: 'Update', cancelText: 'Cancel',
     });
-    const result = await response.json();
-    if (!response.ok || result.ok !== true) throw new Error(result.error || result.message || `HTTP ${response.status}`);
-    const message = (result.message || 'Update completed.') +
-      (result.restart_required ? '\nPlease restart the Python service to apply the update.' : '');
-    await showdialog({ title: 'Online update', message, okText: 'OK' });
+    if (!confirmed) return;
+    const auth = await updateRequest('/api/update-token');
+    if (typeof auth.token !== 'string' || !auth.token) throw new Error('Unable to authorize update.');
+
+    panel = document.createElement('div');
+    panel.className = 'dlg-scrim';
+    panel.innerHTML = `<div class="dlg update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-title">
+      <h3 id="update-title">Updating</h3><p class="update-message" role="status">Starting update…</p>
+      <progress class="update-progress" max="100" aria-label="Update progress"></progress>
+      <p class="update-percent" aria-live="polite">Waiting for progress…</p></div>`;
+    $('#dialog-root').appendChild(panel);
+    const progress = panel.querySelector('progress');
+    const message = panel.querySelector('.update-message');
+    const percent = panel.querySelector('.update-percent');
+    let latest;
+    const result = await updateRequest('/api/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Update-Token': auth.token }, body: JSON.stringify({ confirm: true, revision: check.revision }),
+    });
+    if (result.state !== 'running') throw new Error('Unexpected update response; check the server before retrying.');
+    polling = true;
+    pollPromise = (async () => {
+      let failures = 0;
+      while (polling) {
+        try {
+          const state = await updateRequest('/api/update/progress');
+          if (!polling) break;
+          latest = state;
+          failures = 0;
+          if (Number.isFinite(state.completed) && Number.isFinite(state.total) && state.total > 0 && state.completed >= 0 && state.completed <= state.total) {
+            progress.value = state.completed / state.total * 100;
+            percent.textContent = `${state.completed} / ${state.total} (${Math.round(progress.value)}%)`;
+          } else {
+            progress.removeAttribute('value');
+            percent.textContent = 'Waiting for progress…';
+          }
+          message.textContent = state.message || (state.phase ? `Updating: ${state.phase}` : 'Updating…');
+          if (state.state === 'completed' || state.state === 'failed') break;
+        } catch {
+          if (polling) { progress.removeAttribute('value'); percent.textContent = 'Progress unavailable; update may still be running.'; }
+          if (++failures >= 3) break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    })();
+    await pollPromise;
+    if (!latest || latest.state !== 'completed') throw new Error(latest?.state === 'failed' ? (latest.error || latest.message || 'Update failed.') : 'Progress unavailable; update outcome is unknown. Check the server before retrying.');
+    polling = false;
+    panel.remove(); panel = null;
+    await showdialog({ title: 'Update successful', message: (result.message || latest?.message || 'Update completed.') + '\nPlease restart the server to apply the update.', okText: 'OK' });
   } catch (error) {
-    await showdialog({ title: 'Update failed', message: error.message || 'Network error', okText: 'OK' });
+    polling = false;
+    if (panel) panel.remove();
+    const detail = error.message || 'Network error';
+    await showdialog({ title: detail.includes('outcome is unknown') || detail.includes('check the server before retrying') ? 'Update status unknown' : 'Update failed', message: detail, okText: 'OK' });
   } finally {
+    polling = false;
     button.disabled = false;
   }
 });

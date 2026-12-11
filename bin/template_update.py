@@ -68,7 +68,32 @@ def restart_required(root, started):
     return startup_hashes(root) != started
 
 
-def update(root, docs_dir, download=fetch):
+def check(root, download=fetch):
+    """Compare trusted upstream metadata with the installed manifest, without writes."""
+    root = Path(root).resolve()
+    if not LOCK.acquire(blocking=False):
+        raise UpdateError('update already running')
+    try:
+        with _root_lock(root):
+            path = root / MANIFEST
+            if _is_link(path) or _is_link(path.parent):
+                raise UpdateError('manifest symlink rejected')
+            try:
+                installed = validate_upstream_manifest(path.read_bytes())
+                sha = json.loads(download(UPSTREAM))['sha']
+                if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{40}', sha):
+                    raise UpdateError('invalid upstream revision')
+                upstream = validate_upstream_manifest(download(RAW.format(sha, MANIFEST)))
+            except UpdateError:
+                raise
+            except Exception as exc:
+                raise UpdateError('update check failed') from exc
+            return {'revision': sha, 'available': installed != upstream}
+    finally:
+        LOCK.release()
+
+
+def update(root, docs_dir, download=fetch, expected_revision=None, progress=None):
     root, docs_dir = Path(root).resolve(), Path(docs_dir).resolve()
     for internal in (root / TXN, root / LOCKFILE, root / MANIFEST):
         if internal == docs_dir or docs_dir in internal.parents or internal in docs_dir.parents:
@@ -78,7 +103,7 @@ def update(root, docs_dir, download=fetch):
     try:
         with _root_lock(root):
             _recover(root)
-            return _update(root, docs_dir, download)
+            return _update(root, docs_dir, download, expected_revision, progress)
     finally:
         LOCK.release()
 
@@ -100,7 +125,9 @@ def validate_upstream_manifest(data):
         raise UpdateError('upstream template manifest missing or invalid; manual upgrade required') from exc
 
 
-def _update(root, docs_dir, download):
+def _update(root, docs_dir, download, expected_revision=None, progress=None):
+    report = progress or (lambda **kwargs: None)
+    report(phase='validating', completed=0, total=None)
     # Refuse symlinks anywhere in a target path, including final files.
     manifest_path = root / 'bin' / '.template-manifest.json'
     if _is_link(manifest_path) or _is_link(manifest_path.parent):
@@ -133,6 +160,8 @@ def _update(root, docs_dir, download):
         sha = json.loads(download(UPSTREAM))['sha']
         if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{40}', sha):
             raise UpdateError('invalid upstream revision')
+        if expected_revision is not None and sha != expected_revision:
+            raise UpdateError('upstream revision changed; check again')
         upstream_hashes = validate_upstream_manifest(download(RAW.format(sha, 'bin/.template-manifest.json')))
         names = set(upstream_hashes) | set(hashes)
         lower_names = {name.lower() for name in names}
@@ -147,7 +176,11 @@ def _update(root, docs_dir, download):
             if path.exists():
                 raise UpdateError('new template conflicts with existing file: ' + name)
             originals[name] = None
-        files = {name: download(RAW.format(sha, name)) for name in upstream_hashes}
+        files = {}
+        report(phase='downloading', completed=0, total=len(upstream_hashes))
+        for name in upstream_hashes:
+            files[name] = download(RAW.format(sha, name))
+            report(phase='downloading', completed=len(files), total=len(upstream_hashes))
         if any(digest(data) != upstream_hashes[name] for name, data in files.items()):
             raise UpdateError('upstream template does not match its manifest; manual upgrade required')
         if b'/api/update' not in files['bin/chishiki_app.py'] or b'import template_update' not in files['bin/chishiki_app.py']:
@@ -165,6 +198,7 @@ def _update(root, docs_dir, download):
     files[manifest_name] = (json.dumps({'revision': sha, 'hashes': {n: digest(data) for n, data in files.items()}}, sort_keys=True, indent=2) + '\n').encode()
     for name in hashes.keys() - upstream_hashes.keys():
         files[name] = None
+    report(phase='installing', completed=0, total=None)
     _transaction(root, files, originals)
     return {'revision': sha, 'updated': list(dict.fromkeys((*upstream_hashes, *hashes))), 'restart_required': True}
 

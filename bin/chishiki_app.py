@@ -14,6 +14,7 @@ import secrets
 import shutil
 import sys
 import time
+import threading
 from datetime import datetime
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
@@ -230,6 +231,23 @@ def clean_unused_assets(docs_dir: Path) -> int:
 # ---------------- HTTP Handler ----------------
 
 UPDATE_TOKEN = secrets.token_urlsafe(32)
+UPDATE_STATE_LOCK = threading.Lock()
+UPDATE_STATE = {'state': 'idle', 'phase': None, 'completed': 0, 'total': None,
+                'revision': None, 'available': None, 'error': None, 'restart_required': False}
+
+
+def _update_state(**values):
+    with UPDATE_STATE_LOCK:
+        UPDATE_STATE.update(values)
+
+
+def _run_update(docs_dir, revision):
+    try:
+        result = template_update.update(ROOT, docs_dir, expected_revision=revision, progress=_update_state)
+        _update_state(state='completed', phase='completed', error=None, **result)
+    except Exception as exc:
+        _update_state(state='failed', phase='failed', error=str(exc), restart_required=False)
+
 
 
 def _origin_parts(value):
@@ -314,6 +332,18 @@ class Handler(SimpleHTTPRequestHandler):
 
     # --- GET ---
     def do_GET(self):
+        path = urlparse(self.path).path
+        if path == '/api/update/check':
+            if not _trusted_update_request(self.headers, self.allowed_origins):
+                return self._json(403, {'ok': False, 'error': 'untrusted request'})
+            return self._check_update()
+        if path in ('/api/update/status', '/api/update/progress'):
+            with UPDATE_STATE_LOCK:
+                state = dict(UPDATE_STATE)
+            if state['state'] not in ('checking', 'running'):
+                state['restart_required'] = (state['restart_required'] or
+                    template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES))
+            return self._json(200, {'ok': True, **state})
         # Serialize reads against the update transaction: a response must never
         # observe files while they are being replaced.
         with template_update.LOCK:
@@ -331,8 +361,6 @@ class Handler(SimpleHTTPRequestHandler):
     def _do_guarded_get(self):
         p = urlparse(self.path)
         needs_restart = template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES)
-        if p.path == "/api/update/status":
-            return self._json(200, {"ok": True, "restart_required": needs_restart})
         if p.path == "/api/update-token":
             if not _trusted_update_request(self.headers, self.allowed_origins):
                 return self._json(403, {"ok": False, "error": "untrusted request"})
@@ -434,6 +462,23 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def _check_update(self):
+        with UPDATE_STATE_LOCK:
+            if UPDATE_STATE['state'] in ('checking', 'running'):
+                return self._json(409, {'ok': False, 'error': 'update already running'})
+            if template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES):
+                return self._json(409, {'ok': False, 'error': 'restart required'})
+            UPDATE_STATE.clear()
+            UPDATE_STATE.update(state='checking', phase='checking', completed=0, total=None,
+                                revision=None, available=None, error=None, restart_required=False)
+        try:
+            result = template_update.check(ROOT)
+        except Exception as exc:
+            _update_state(state='failed', phase='failed', error=str(exc))
+            return self._json(409, {'ok': False, 'error': str(exc)})
+        _update_state(state='checked', phase='checked', **result)
+        return self._json(200, {'ok': True, **result})
+
     # --- POST ---
     def do_POST(self):
         # Do not hold the global update lock while waiting indefinitely for an
@@ -456,17 +501,28 @@ class Handler(SimpleHTTPRequestHandler):
                     or not _trusted_update_request(self.headers, self.allowed_origins, require_origin=True)
                     or len(tokens) != 1 or not secrets.compare_digest(tokens[0].encode('utf-8'), UPDATE_TOKEN.encode('ascii'))):
                 return self._json(403, {"ok": False, "error": "update authorization required"})
-            if self._body_json() != {}:
-                return self._json(400, {"ok": False, "error": "empty JSON object required"})
-            if template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES):
-                return self._json(200, {"ok": True, "updated": [], "restart_required": True,
-                                        "message": "An update is installed."})
-            try:
-                result = template_update.update(ROOT, d)
-            except template_update.UpdateError as exc:
-                return self._json(409, {"ok": False, "error": str(exc)})
-            return self._json(200, {"ok": True, **result,
-                                    "message": "Template files updated." if result['restart_required'] else "Already up to date."})
+            body = self._body_json()
+            if (not isinstance(body, dict) or set(body) != {'confirm', 'revision'}
+                    or body['confirm'] is not True or not isinstance(body['revision'], str)
+                    or not body['revision']):
+                return self._json(400, {"ok": False, "error": "confirm=true and revision required"})
+            with UPDATE_STATE_LOCK:
+                if UPDATE_STATE['state'] in ('checking', 'running'):
+                    return self._json(409, {'ok': False, 'error': 'update already running'})
+                if template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES):
+                    return self._json(409, {'ok': False, 'error': 'restart required'})
+                if UPDATE_STATE['state'] != 'checked' or not UPDATE_STATE['available']:
+                    return self._json(409, {'ok': False, 'error': 'check for an available update first'})
+                revision = body['revision']
+                if revision != UPDATE_STATE['revision']:
+                    return self._json(409, {'ok': False, 'error': 'checked revision changed; check again'})
+                UPDATE_STATE.update(state='running', phase='starting', completed=0, total=None, error=None)
+                try:
+                    threading.Thread(target=_run_update, args=(d, revision), daemon=True).start()
+                except Exception as exc:
+                    UPDATE_STATE.update(state='failed', phase='failed', error=str(exc))
+                    return self._json(500, {'ok': False, 'error': 'could not start update'})
+                return self._json(202, {'ok': True, 'state': 'running', 'revision': revision})
 
         if template_update.restart_required(ROOT, STARTUP_TEMPLATE_HASHES):
             return self._json(503, {"ok": False, "error": "Restart the server to finish the update."})
